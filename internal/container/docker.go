@@ -62,12 +62,7 @@ func (cf *DockerFactory) Create(image string, opts *ContainerOptions) (Container
 		return "", err
 	}
 
-	id := resp.ID
-
-	r, err := cf.cli.ContainerInspect(cf.ctx, id)
-	log.Printf("Container %s has name %s\n", id, r.Name)
-
-	return id, err
+	return resp.ID, nil
 }
 
 func (cf *DockerFactory) CopyToContainer(contID ContainerID, content io.Reader, destPath string) error {
@@ -140,7 +135,22 @@ func (cf *DockerFactory) GetIPAddress(contID ContainerID) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return contJson.NetworkSettings.IPAddress, nil
+	if contJson.NetworkSettings == nil {
+		return "", fmt.Errorf("container %s has no network settings", contID)
+	}
+	// The top-level NetworkSettings.IPAddress is deprecated (removed in
+	// API v1.52): look for the address in the networks of the container,
+	// preferring the default bridge network.
+	networks := contJson.NetworkSettings.Networks
+	if n, ok := networks["bridge"]; ok && n != nil && n.IPAddress != "" {
+		return n.IPAddress, nil
+	}
+	for _, n := range networks {
+		if n != nil && n.IPAddress != "" {
+			return n.IPAddress, nil
+		}
+	}
+	return "", fmt.Errorf("container %s has no IP address", contID)
 }
 
 func (cf *DockerFactory) GetMemoryMB(contID ContainerID) (int64, error) {

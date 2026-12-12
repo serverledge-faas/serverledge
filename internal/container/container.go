@@ -97,20 +97,38 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		return cleanup(err)
 	}
 
+	// The address is assigned when the container starts and does not change
+	// afterwards (containers are never restarted): we look it up only once.
+	ipAddr, err := cf.GetIPAddress(contID)
+	if err != nil {
+		return cleanup(fmt.Errorf("failed to retrieve IP address for container: %v", err))
+	}
+
 	container := &Container{
 		ID:            contID,
 		RequestsCount: 0,
 		MemoryMB:      opts.MemoryMB,
 		CPUDemand:     opts.CPUQuota,
+		IPAddress:     ipAddr,
 	}
 
 	return container, nil
 }
 
+// ipAddressOf returns the address of the container. It is known for every
+// container created by newContainer; otherwise, we look it up (without
+// caching it, as concurrent requests may share the container).
+func ipAddressOf(cont *Container) (string, error) {
+	if cont.IPAddress != "" {
+		return cont.IPAddress, nil
+	}
+	return cf.GetIPAddress(cont.ID)
+}
+
 // Execute interacts with the Executor running in the container to invoke the
 // function through a HTTP request.
-func Execute(contID ContainerID, req *executor.InvocationRequest) (*executor.InvocationResult, time.Duration, error) {
-	ipAddr, err := cf.GetIPAddress(contID)
+func Execute(cont *Container, req *executor.InvocationRequest) (*executor.InvocationResult, time.Duration, error) {
+	ipAddr, err := ipAddressOf(cont)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Failed to retrieve IP address for container: %v", err)
 	}

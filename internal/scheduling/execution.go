@@ -37,7 +37,7 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	t0 := time.Now()
 	initTime := t0.Sub(r.Arrival).Seconds()
 
-	response, invocationWait, err := container.Execute(cont.ID, &req)
+	response, invocationWait, err := container.Execute(cont, &req)
 
 	if err != nil {
 		logs, errLog := container.GetLog(cont.ID)

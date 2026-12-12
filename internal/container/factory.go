@@ -34,6 +34,7 @@ type Container struct {
 	ExpirationTime int64
 	MemoryMB       int64   // memory limit set at creation
 	CPUDemand      float64 // CPU demand of the function at creation
+	IPAddress      string  // address of the executor, set when the container starts
 }
 
 // cf is the container factory for the node
