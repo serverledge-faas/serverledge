@@ -1,9 +1,11 @@
 package node
 
 import (
-	"github.com/serverledge-faas/serverledge/internal/config"
+	"log"
 	"sync"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/config"
 )
 
 type janitor struct {
@@ -36,6 +38,9 @@ func (j *janitor) run() {
 		select {
 		case <-ticker.C:
 			DeleteExpiredContainer()
+			if err := CheckInvariants(); err != nil {
+				log.Printf("WARNING: inconsistent resource accounting: %v\n", err)
+			}
 		case <-j.stop:
 			ticker.Stop()
 			return

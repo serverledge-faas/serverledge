@@ -44,6 +44,11 @@ type Resources struct {
 	busyPoolUsedMem int64   // amount of memory used by functions currently running
 	warmPoolUsedMem int64   // amount of memory used by warm containers
 	usedCPUs        float64 // number of CPU used by functions currently running
+	// Resources acquired for containers being created, already included in
+	// the counters above (used to check the accounting).
+	creatingBusyMem int64
+	creatingWarmMem int64
+	creatingCPUs    float64
 	containerPools  map[string]*ContainerPool
 }
 

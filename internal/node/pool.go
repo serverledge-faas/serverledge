@@ -2,7 +2,10 @@ package node
 
 import (
 	"errors"
+	"fmt"
 	"log"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
@@ -105,18 +108,22 @@ func acquireWarmContainer(f *function.Function) (*container.Container, error) {
 	}
 
 	// 2. try to pick a idle container
-	c, found := fp.popIdleContainer()
-	if !found {
+	n := len(fp.idle)
+	if n == 0 {
 		return nil, NoWarmFoundErr
 	}
-
-	if LocalResources.AvailableCPUs() < f.CPUDemand {
+	// check the resources before taking the container out of the idle pool
+	if LocalResources.AvailableCPUs() < fp.idle[n-1].CPUDemand {
 		//log.Printf("Not enough CPU to start a warm container for %s", f)
 		return nil, OutOfResourcesErr
 	}
-	LocalResources.busyPoolUsedMem += f.MemoryMB
-	LocalResources.warmPoolUsedMem -= f.MemoryMB
-	LocalResources.usedCPUs += f.CPUDemand
+	c, _ := fp.popIdleContainer()
+
+	// We account the resources of the container, which may differ from
+	// those of f if the function has been updated meanwhile.
+	LocalResources.busyPoolUsedMem += c.MemoryMB
+	LocalResources.warmPoolUsedMem -= c.MemoryMB
+	LocalResources.usedCPUs += c.CPUDemand
 
 	// add container to the busy pool
 	c.RequestsCount = 1
@@ -180,13 +187,12 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 		fp.busy = fp.busy[:lastIdx]     // pop the slice
 
 		// finally, we add the container to the idle pool
-		d := time.Duration(config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600)) * time.Second
-		cont.ExpirationTime = time.Now().Add(d).UnixNano()
+		cont.ExpirationTime = newExpirationTime()
 		fp.idle = append(fp.idle, cont)
 
-		LocalResources.usedCPUs -= f.CPUDemand
-		LocalResources.busyPoolUsedMem -= f.MemoryMB
-		LocalResources.warmPoolUsedMem += f.MemoryMB
+		LocalResources.usedCPUs -= cont.CPUDemand
+		LocalResources.busyPoolUsedMem -= cont.MemoryMB
+		LocalResources.warmPoolUsedMem += cont.MemoryMB
 	}
 }
 
@@ -202,15 +208,47 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 		return false
 	}
 
-	if !forWarmPool {
+	if forWarmPool {
+		LocalResources.creatingWarmMem += fun.MemoryMB
+	} else {
 		LocalResources.usedCPUs += fun.CPUDemand
+		LocalResources.creatingBusyMem += fun.MemoryMB
+		LocalResources.creatingCPUs += fun.CPUDemand
 	}
 	return true
 }
 
+// newExpirationTime returns the expiration time of a container that becomes
+// idle now.
+func newExpirationTime() int64 {
+	d := time.Duration(config.GetInt(config.CONTAINER_EXPIRATION_TIME, 600)) * time.Second
+	return time.Now().Add(d).UnixNano()
+}
+
+// endCreation accounts for the end of the creation of a container whose
+// resources were acquired with AcquireResourcesForNewContainer(fun,
+// forWarmPool). If the creation failed, the resources are released.
+// It must be called with LocalResources locked.
+func endCreation(fun *function.Function, forWarmPool bool, failed bool) {
+	if forWarmPool {
+		LocalResources.creatingWarmMem -= fun.MemoryMB
+		if failed {
+			LocalResources.warmPoolUsedMem -= fun.MemoryMB
+		}
+	} else {
+		LocalResources.creatingBusyMem -= fun.MemoryMB
+		LocalResources.creatingCPUs -= fun.CPUDemand
+		if failed {
+			LocalResources.busyPoolUsedMem -= fun.MemoryMB
+			LocalResources.usedCPUs -= fun.CPUDemand
+		}
+	}
+}
+
 // NewContainerWithAcquiredResources spawns a new container for the given
 // function, assuming that the required CPU and memory resources have been
-// already been acquired.
+// already been acquired, with AcquireResourcesForNewContainer(fun, startAsIdle).
+// If the creation fails, the resources are released.
 func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool, forceImagePull bool) (*container.Container, error) {
 	cont, err := container.CreateContainer(fun, forceImagePull)
 
@@ -220,14 +258,14 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
+	endCreation(fun, startAsIdle, err != nil)
 	if err != nil {
-		LocalResources.busyPoolUsedMem -= fun.MemoryMB
-		LocalResources.usedCPUs -= fun.CPUDemand
 		return nil, err
 	}
 
 	fp := GetContainerPool(fun)
 	if startAsIdle {
+		cont.ExpirationTime = newExpirationTime()
 		fp.idle = append(fp.idle, cont)
 	} else {
 		cont.RequestsCount = 1
@@ -237,26 +275,28 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 	return cont, nil
 }
 
+// NewContainerWithAcquiredResourcesAsync is like NewContainerWithAcquiredResources
+// (for a busy container), but creates the container in the background. Then,
+// it calls either okCallback or errCallback (after releasing the resources),
+// without holding LocalResources.
 func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback func(cont *container.Container), errCallback func(e error)) {
 	go func() {
 		cont, err := container.CreateContainer(fun, false)
+
+		LocalResources.Lock()
+		endCreation(fun, false, err != nil)
+		if err == nil {
+			cont.RequestsCount = 1
+			fp := GetContainerPool(fun)
+			fp.busy = append(fp.busy, cont) // We immediately mark it as busy
+		}
+		LocalResources.Unlock()
+
 		if err != nil {
 			log.Printf("Failed container creation: %v\n", err)
 			errCallback(err)
 			return
 		}
-
-		LocalResources.Lock()
-		defer LocalResources.Unlock()
-		if err != nil {
-			LocalResources.busyPoolUsedMem -= fun.MemoryMB
-			LocalResources.usedCPUs -= fun.CPUDemand
-			return
-		}
-
-		fp := GetContainerPool(fun)
-		cont.RequestsCount = 1
-		fp.busy = append(fp.busy, cont) // We immediately mark it as busy
 		okCallback(cont)
 	}()
 }
@@ -458,6 +498,54 @@ func ShutdownAllContainers() {
 	LocalResources.busyPoolUsedMem = 0
 	LocalResources.warmPoolUsedMem = 0
 
+}
+
+// CheckInvariants verifies that the resource accounting matches the content
+// of the container pools. It returns nil if the accounting is consistent.
+func CheckInvariants() error {
+	LocalResources.RLock()
+	defer LocalResources.RUnlock()
+
+	var errs []string
+	var busyMem, idleMem int64
+	var busyCPUs float64
+	for name, fp := range LocalResources.containerPools {
+		for _, c := range fp.busy {
+			busyMem += c.MemoryMB
+			busyCPUs += c.CPUDemand
+			if c.RequestsCount < 1 {
+				errs = append(errs, fmt.Sprintf("busy container %s of %s has RequestsCount=%d", c.ID, name, c.RequestsCount))
+			}
+		}
+		for _, c := range fp.idle {
+			idleMem += c.MemoryMB
+			if c.RequestsCount != 0 {
+				errs = append(errs, fmt.Sprintf("idle container %s of %s has RequestsCount=%d", c.ID, name, c.RequestsCount))
+			}
+		}
+	}
+
+	r := &LocalResources
+	if want := busyMem + r.creatingBusyMem; r.busyPoolUsedMem != want {
+		errs = append(errs, fmt.Sprintf("busy memory accounted %d MB, but busy containers (+ being created) hold %d MB", r.busyPoolUsedMem, want))
+	}
+	if want := idleMem + r.creatingWarmMem; r.warmPoolUsedMem != want {
+		errs = append(errs, fmt.Sprintf("warm memory accounted %d MB, but idle containers (+ being created) hold %d MB", r.warmPoolUsedMem, want))
+	}
+	if want := busyCPUs + r.creatingCPUs; math.Abs(r.usedCPUs-want) > 1e-6 {
+		errs = append(errs, fmt.Sprintf("used CPUs accounted %.3f, but busy containers (+ being created) use %.3f", r.usedCPUs, want))
+	}
+	if r.busyPoolUsedMem+r.warmPoolUsedMem > r.totalMemory {
+		errs = append(errs, fmt.Sprintf("used memory %d MB exceeds the total %d MB", r.busyPoolUsedMem+r.warmPoolUsedMem, r.totalMemory))
+	}
+	if r.creatingBusyMem < 0 || r.creatingWarmMem < 0 || r.creatingCPUs < -1e-6 {
+		errs = append(errs, fmt.Sprintf("negative resources being created: busy %d MB, warm %d MB, %.3f CPUs", r.creatingBusyMem, r.creatingWarmMem, r.creatingCPUs))
+	}
+
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // WarmStatus foreach function returns the corresponding number of warm container available

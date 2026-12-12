@@ -32,7 +32,8 @@ type Container struct {
 	ID             ContainerID
 	RequestsCount  int16
 	ExpirationTime int64
-	MemoryMB       int64 // memory limit set at creation
+	MemoryMB       int64   // memory limit set at creation
+	CPUDemand      float64 // CPU demand of the function at creation
 }
 
 // cf is the container factory for the node

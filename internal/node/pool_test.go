@@ -33,23 +33,11 @@ func testFunction(name string, memoryMB int64) *function.Function {
 	}
 }
 
-// checkAccounting verifies that the memory accounting matches the pools.
+// checkAccounting verifies that the resource accounting matches the pools.
 func checkAccounting(t *testing.T) {
 	t.Helper()
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
-	var busy, idle int64
-	for _, fp := range LocalResources.containerPools {
-		for _, c := range fp.busy {
-			busy += c.MemoryMB
-		}
-		for _, c := range fp.idle {
-			idle += c.MemoryMB
-		}
-	}
-	if busy != LocalResources.busyPoolUsedMem || idle != LocalResources.warmPoolUsedMem {
-		t.Fatalf("accounting drift: pools busy=%d idle=%d, accounted busy=%d warm=%d",
-			busy, idle, LocalResources.busyPoolUsedMem, LocalResources.warmPoolUsedMem)
+	if err := CheckInvariants(); err != nil {
+		t.Fatal(err)
 	}
 }
 

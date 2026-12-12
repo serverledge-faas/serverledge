@@ -77,6 +77,11 @@ func (p *DefaultLocalPolicy) dispatchQueued() {
 				execLocally(req, c, false)
 			}, func(e error) {
 				dropRequest(req)
+				// The resources have been released: other queued
+				// requests may use them now.
+				p.Lock()
+				p.dispatchQueued()
+				p.Unlock()
 			})
 		} else if errors.Is(err, node.OutOfResourcesErr) {
 			return

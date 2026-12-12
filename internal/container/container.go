@@ -57,6 +57,14 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		return nil, err
 	}
 
+	// If anything fails from now on, remove the container we created.
+	cleanup := func(err error) (*Container, error) {
+		if errDestroy := cf.Destroy(contID); errDestroy != nil {
+			log.Printf("Failed to remove container %s after a failed creation: %v\n", contID, errDestroy)
+		}
+		return nil, err
+	}
+
 	if len(codeTar) > 0 {
 		var r io.Reader
 		// Decoding codeTar
@@ -68,7 +76,7 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 			resp, err := http.Get(string(decodedCode))
 			if err != nil {
 				log.Printf("Failed to download code %s", decodedCode)
-				return nil, err
+				return cleanup(err)
 			}
 			defer resp.Body.Close()
 			r = resp.Body
@@ -79,20 +87,21 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		err = cf.CopyToContainer(contID, r, "/app/")
 		if err != nil {
 			log.Printf("Failed code copy\n")
-			return nil, err
+			return cleanup(err)
 		}
 	}
 
 	// Starts the container after copying the code in it
 	err = cf.Start(contID)
 	if err != nil {
-		return nil, err
+		return cleanup(err)
 	}
 
 	container := &Container{
 		ID:            contID,
 		RequestsCount: 0,
 		MemoryMB:      opts.MemoryMB,
+		CPUDemand:     opts.CPUQuota,
 	}
 
 	return container, nil

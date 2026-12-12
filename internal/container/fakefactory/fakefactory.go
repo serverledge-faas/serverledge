@@ -24,6 +24,11 @@ type Factory struct {
 	DestroyLatency time.Duration
 	InspectLatency time.Duration
 	CreateLatency  time.Duration
+	// CreateErr and StartErr, if set, make Create and Start fail.
+	CreateErr error
+	StartErr  error
+	// FailNextCreates makes the next n calls to Create fail.
+	FailNextCreates int
 }
 
 func New() *Factory {
@@ -34,6 +39,13 @@ func (ff *Factory) Create(_ string, opts *container.ContainerOptions) (container
 	time.Sleep(ff.CreateLatency)
 	ff.mu.Lock()
 	defer ff.mu.Unlock()
+	if ff.CreateErr != nil {
+		return "", ff.CreateErr
+	}
+	if ff.FailNextCreates > 0 {
+		ff.FailNextCreates--
+		return "", fmt.Errorf("injected create failure")
+	}
 	ff.next++
 	id := fmt.Sprintf("c%d", ff.next)
 	ff.memory[id] = opts.MemoryMB
@@ -41,7 +53,6 @@ func (ff *Factory) Create(_ string, opts *container.ContainerOptions) (container
 }
 
 func (ff *Factory) CopyToContainer(container.ContainerID, io.Reader, string) error { return nil }
-func (ff *Factory) Start(container.ContainerID) error                              { return nil }
 func (ff *Factory) HasImage(string) bool                                           { return true }
 func (ff *Factory) PullImage(string) error                                         { return nil }
 func (ff *Factory) GetLog(container.ContainerID) (string, error)                   { return "", nil }
@@ -111,4 +122,18 @@ func (ff *Factory) IPCalls() int {
 	ff.mu.Lock()
 	defer ff.mu.Unlock()
 	return ff.ipCalls
+}
+
+// Start fails if StartErr is set.
+func (ff *Factory) Start(container.ContainerID) error {
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	return ff.StartErr
+}
+
+// Alive returns how many containers exist (created and not destroyed).
+func (ff *Factory) Alive() int {
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	return len(ff.memory)
 }

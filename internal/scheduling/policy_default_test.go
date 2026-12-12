@@ -22,11 +22,17 @@ import (
 // DefaultLocalPolicy with the given queue capacity.
 // The fake factory is installed once: background destroys of a previous run
 // may still be using it.
-var installFakeFactory sync.Once
+var (
+	installFakeFactory sync.Once
+	fakeFactory        *fakefactory.Factory
+)
 
 func setupPolicy(t *testing.T, memoryMB int, queueCapacity int) *DefaultLocalPolicy {
 	t.Helper()
-	installFakeFactory.Do(func() { container.SetFactory(fakefactory.New()) })
+	installFakeFactory.Do(func() {
+		fakeFactory = fakefactory.New()
+		container.SetFactory(fakeFactory)
+	})
 	viper.Set(config.POOL_MEMORY_MB, memoryMB)
 	viper.Set(config.POOL_CPUS, 1000.0)
 	viper.Set(config.SCHEDULER_QUEUE_CAPACITY, queueCapacity)
@@ -196,6 +202,9 @@ func TestNoLostWakeupWithEvictions(t *testing.T) {
 		if node.LocalResources.UsedMemory() != 0 {
 			t.Fatalf("round %d: %d MB still busy on an idle node", round, node.LocalResources.UsedMemory())
 		}
+		if err := node.CheckInvariants(); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
 	}
 	if stuck > 0 {
 		t.Errorf("%d requests left in the queue on an idle node (lost wakeup)", stuck)
@@ -246,5 +255,45 @@ func TestArrivalWaitsForCompletionHandling(t *testing.T) {
 	}
 	if len(late.decisionChannel) != 0 || queueLen(p) != 1 {
 		t.Errorf("late arrival should be queued (queue length %d)", queueLen(p))
+	}
+}
+
+// S7: when a cold start from the queue fails, its resources are released and
+// offered to the next queued request.
+func TestFailedQueuedColdStartServesNextRequest(t *testing.T) {
+	p := setupPolicy(t, 128, 10)
+	f := testFunction("f", 128)
+	g := testFunction("g", 128)
+
+	running := newTestRequest(f)
+	p.OnArrival(running)
+	d := <-running.decisionChannel
+	q1, q2 := newTestRequest(g), newTestRequest(g)
+	p.OnArrival(q1)
+	p.OnArrival(q2)
+	if queueLen(p) != 2 {
+		t.Fatalf("queue length %d, want 2", queueLen(p))
+	}
+
+	fakeFactory.FailNextCreates = 1 // the cold start for q1 fails
+	handleCompletion(p, &completionNotification{fun: f, cont: d.cont})
+
+	wait := func(r *scheduledRequest) schedDecision {
+		select {
+		case d := <-r.decisionChannel:
+			return d
+		case <-time.After(time.Second):
+			t.Fatalf("no decision for %s", r)
+			return schedDecision{}
+		}
+	}
+	if d1 := wait(q1); d1.action != DROP {
+		t.Errorf("q1: action %v, want DROP", d1.action)
+	}
+	if d2 := wait(q2); d2.action != EXEC_LOCAL {
+		t.Errorf("q2: action %v, want EXEC_LOCAL", d2.action)
+	}
+	if err := node.CheckInvariants(); err != nil {
+		t.Error(err)
 	}
 }
