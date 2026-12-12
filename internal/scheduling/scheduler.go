@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -54,28 +55,43 @@ func Run(p Policy) {
 		case r = <-requests: // receive request
 			go p.OnArrival(r)
 		case c = <-completions:
-			// This is the only place where a container is released after
-			// an execution (successful or not). We use the function the
-			// container was acquired for: looking it up again by name could
-			// hit etcd, and fails if the function has been deleted meanwhile.
-			f := c.fun
-			node.HandleCompletion(c.cont, f)
-			p.OnCompletion(f, &c.report)
-
-			if metrics.Enabled && !c.failed {
-				metrics.AddCompletedInvocation(f.Name, !c.report.IsWarmStart)
-				if !c.offloaded {
-					metrics.AddFunctionDurationValue(f.Name, c.report.Duration)
-					if !c.report.IsWarmStart {
-						metrics.AddFunctionInitTimeValue(f.Name, c.report.InitTime)
-					}
-				}
-				outputSize := len(c.report.Result)
-				metrics.AddFunctionOutputSizeValue(f.Name, float64(outputSize))
-			}
+			handleCompletion(p, c)
 		}
 	}
 
+}
+
+// handleCompletion releases the container of a completed execution, lets the
+// policy react, and updates the metrics.
+func handleCompletion(p Policy, c *completionNotification) {
+	// This is the only place where a container is released after
+	// an execution (successful or not). We use the function the
+	// container was acquired for: looking it up again by name could
+	// hit etcd, and fails if the function has been deleted meanwhile.
+	f := c.fun
+	// Policies that implement sync.Locker (e.g., DefaultLocalPolicy) need
+	// the release and OnCompletion to be atomic with respect to arrivals.
+	if l, ok := p.(sync.Locker); ok {
+		l.Lock()
+		node.HandleCompletion(c.cont, f)
+		p.OnCompletion(f, &c.report)
+		l.Unlock()
+	} else {
+		node.HandleCompletion(c.cont, f)
+		p.OnCompletion(f, &c.report)
+	}
+
+	if metrics.Enabled && !c.failed {
+		metrics.AddCompletedInvocation(f.Name, !c.report.IsWarmStart)
+		if !c.offloaded {
+			metrics.AddFunctionDurationValue(f.Name, c.report.Duration)
+			if !c.report.IsWarmStart {
+				metrics.AddFunctionInitTimeValue(f.Name, c.report.InitTime)
+			}
+		}
+		outputSize := len(c.report.Result)
+		metrics.AddFunctionOutputSizeValue(f.Name, float64(outputSize))
+	}
 }
 
 // SubmitRequest submits a newly arrived request for scheduling and execution
