@@ -1,96 +1,18 @@
 package node
 
 import (
-	"fmt"
-	"io"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/container"
+	"github.com/serverledge-faas/serverledge/internal/container/fakefactory"
 	"github.com/serverledge-faas/serverledge/internal/function"
 )
 
-// fakeFactory is an in-memory container factory. Destroy and GetMemoryMB can
-// be made slow, to mimic the latency of the Docker daemon.
-type fakeFactory struct {
-	mu             sync.Mutex
-	next           int
-	memory         map[container.ContainerID]int64
-	destroyed      []container.ContainerID
-	inspectCalls   int
-	destroyLatency time.Duration
-	inspectLatency time.Duration
-}
-
-func newFakeFactory() *fakeFactory {
-	return &fakeFactory{memory: make(map[container.ContainerID]int64)}
-}
-
-func (ff *fakeFactory) Create(_ string, opts *container.ContainerOptions) (container.ContainerID, error) {
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	ff.next++
-	id := fmt.Sprintf("c%d", ff.next)
-	ff.memory[id] = opts.MemoryMB
-	return id, nil
-}
-
-func (ff *fakeFactory) CopyToContainer(container.ContainerID, io.Reader, string) error { return nil }
-func (ff *fakeFactory) Start(container.ContainerID) error                              { return nil }
-func (ff *fakeFactory) HasImage(string) bool                                           { return true }
-func (ff *fakeFactory) PullImage(string) error                                         { return nil }
-func (ff *fakeFactory) GetIPAddress(container.ContainerID) (string, error)             { return "127.0.0.1", nil }
-func (ff *fakeFactory) GetLog(container.ContainerID) (string, error)                   { return "", nil }
-func (ff *fakeFactory) GetImageArchitectures(string) ([]string, error) {
-	return []string{"amd64", "arm64"}, nil
-}
-
-func (ff *fakeFactory) Destroy(id container.ContainerID) error {
-	time.Sleep(ff.destroyLatency)
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	ff.destroyed = append(ff.destroyed, id)
-	delete(ff.memory, id)
-	return nil
-}
-
-func (ff *fakeFactory) GetMemoryMB(id container.ContainerID) (int64, error) {
-	time.Sleep(ff.inspectLatency)
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	ff.inspectCalls++
-	m, ok := ff.memory[id]
-	if !ok {
-		return -1, fmt.Errorf("no such container: %s", id)
-	}
-	return m, nil
-}
-
-func (ff *fakeFactory) destroyedIDs() []container.ContainerID {
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	return append([]container.ContainerID(nil), ff.destroyed...)
-}
-
-// waitDestroyed waits until n containers have been destroyed, or fails.
-func (ff *fakeFactory) waitDestroyed(t *testing.T, n int, timeout time.Duration) []container.ContainerID {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if ids := ff.destroyedIDs(); len(ids) >= n {
-			return ids
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("expected %d destroyed containers within %v, got %v", n, timeout, ff.destroyedIDs())
-	return nil
-}
-
 // setupNode resets the node resources and installs a fake container factory.
-func setupNode(t *testing.T, memoryMB int64, cpus float64) *fakeFactory {
+func setupNode(t *testing.T, memoryMB int64, cpus float64) *fakefactory.Factory {
 	t.Helper()
-	ff := newFakeFactory()
+	ff := fakefactory.New()
 	container.SetFactory(ff)
 	LocalResources = Resources{
 		totalMemory:    memoryMB,
@@ -143,8 +65,8 @@ func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	}
 	checkAccounting(t)
 
-	ff.destroyLatency = 500 * time.Millisecond
-	ff.inspectLatency = 100 * time.Millisecond
+	ff.DestroyLatency = 500 * time.Millisecond
+	ff.InspectLatency = 100 * time.Millisecond
 
 	// While the eviction runs, another goroutine reads the node status.
 	start := time.Now()
@@ -156,8 +78,8 @@ func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	if elapsed > 100*time.Millisecond {
 		t.Errorf("AcquireContainer took %v: eviction is blocking on Docker", elapsed)
 	}
-	if ff.inspectCalls != 0 {
-		t.Errorf("eviction inspected containers %d times; it should use the known memory", ff.inspectCalls)
+	if ff.InspectCalls() != 0 {
+		t.Errorf("eviction inspected containers %d times; it should use the known memory", ff.InspectCalls())
 	}
 	if got := LocalResources.busyPoolUsedMem; got != 256 {
 		t.Errorf("busy memory = %d, want 256", got)
@@ -168,7 +90,7 @@ func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	checkAccounting(t)
 
 	// The evicted container is eventually destroyed, in the background.
-	ids := ff.waitDestroyed(t, 1, 2*time.Second)
+	ids := ff.WaitDestroyed(t, 1, 2*time.Second)
 	if len(ids) != 1 || ids[0] == c.ID {
 		t.Errorf("destroyed %v; want exactly one idle container of a", ids)
 	}
@@ -186,22 +108,22 @@ func TestExpiryDoesNotBlockOnDestroy(t *testing.T) {
 		c.ExpirationTime = time.Now().Add(-time.Second).UnixNano()
 	}
 
-	ff.destroyLatency = 500 * time.Millisecond
-	ff.inspectLatency = 100 * time.Millisecond
+	ff.DestroyLatency = 500 * time.Millisecond
+	ff.InspectLatency = 100 * time.Millisecond
 
 	start := time.Now()
 	DeleteExpiredContainer()
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Errorf("DeleteExpiredContainer took %v: expiry is blocking on Docker", elapsed)
 	}
-	if ff.inspectCalls != 0 {
-		t.Errorf("expiry inspected containers %d times", ff.inspectCalls)
+	if ff.InspectCalls() != 0 {
+		t.Errorf("expiry inspected containers %d times", ff.InspectCalls())
 	}
 	if got := LocalResources.warmPoolUsedMem; got != 0 {
 		t.Errorf("warm memory = %d, want 0", got)
 	}
 	checkAccounting(t)
-	ff.waitDestroyed(t, 2, 2*time.Second)
+	ff.WaitDestroyed(t, 2, 2*time.Second)
 }
 
 // An eviction that cannot free enough memory must leave the pools untouched.
@@ -223,7 +145,7 @@ func TestEvictionNotEnoughMemory(t *testing.T) {
 	}
 	checkAccounting(t)
 	time.Sleep(20 * time.Millisecond)
-	if ids := ff.destroyedIDs(); len(ids) != 0 {
+	if ids := ff.DestroyedIDs(); len(ids) != 0 {
 		t.Errorf("failed eviction destroyed %v", ids)
 	}
 }
