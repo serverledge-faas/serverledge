@@ -92,6 +92,7 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 	container := &Container{
 		ID:            contID,
 		RequestsCount: 0,
+		MemoryMB:      opts.MemoryMB,
 	}
 
 	return container, nil

@@ -32,6 +32,7 @@ type Container struct {
 	ID             ContainerID
 	RequestsCount  int16
 	ExpirationTime int64
+	MemoryMB       int64 // memory limit set at creation
 }
 
 // cf is the container factory for the node
@@ -39,4 +40,10 @@ var cf Factory
 
 func GetFactory() Factory {
 	return cf
+}
+
+// SetFactory replaces the container factory of the node (e.g., with a fake
+// one in tests).
+func SetFactory(f Factory) {
+	cf = f
 }

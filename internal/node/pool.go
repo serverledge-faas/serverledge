@@ -279,9 +279,25 @@ func (fp *ContainerPool) removeContainerFromIdle(target *container.Container) bo
 	return false
 }
 
+// destroyAsync removes the given containers in the background.
+// The caller must have already removed them from the pools and released their
+// resources: the Docker daemon may take hundreds of milliseconds to remove a
+// container, and we must not hold LocalResources meanwhile.
+func destroyAsync(conts []*container.Container) {
+	for _, c := range conts {
+		go func(id container.ContainerID) {
+			if err := container.Destroy(id); err != nil {
+				log.Printf("Error while destroying container %s: %v\n", id, err)
+			}
+		}(c.ID)
+	}
+}
+
 // dismissContainer attempts to free memory by dismissing idle containers.
-// It works in 2 phases: research (collect candidates) and cleanup (destroy them).
-// Containers are actually cleaned only if they free enough memory for the new function/container
+// It works in 2 phases: research (collect candidates) and cleanup (release them).
+// Containers are actually dismissed only if they free enough memory for the new function/container.
+// It must be called with LocalResources locked. Dismissed containers are
+// accounted as free immediately and destroyed asynchronously.
 func dismissContainer(requiredMemoryMB int64) (bool, error) {
 	log.Printf("Trying to dismiss containers to free up at least %d MB", requiredMemoryMB)
 	var cleanedMB int64 = 0
@@ -290,50 +306,44 @@ func dismissContainer(requiredMemoryMB int64) (bool, error) {
 	// Phase 1: Research
 	// We iterate through all pools to find idle containers to (potentially) remove.
 	for _, funPool := range LocalResources.containerPools {
+		for _, cont := range funPool.idle {
+			// We collect the pointer to the container and the pool reference
+			containerToDismiss = append(containerToDismiss,
+				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB})
 
-		if len(funPool.idle) > 0 {
-			for _, cont := range funPool.idle {
-				memory, _ := container.GetMemoryMB(cont.ID)
-
-				// We collect the pointer to the container and the pool reference
-				containerToDismiss = append(containerToDismiss,
-					itemToDismiss{cont: cont, pool: funPool, memory: memory})
-
-				cleanedMB += memory
-				if cleanedMB >= requiredMemoryMB {
-					goto cleanup
-				}
+			cleanedMB += cont.MemoryMB
+			if cleanedMB >= requiredMemoryMB {
+				goto cleanup
 			}
 		}
 	}
+
+	// if we would not free enough memory, there's no point in dismissing anything
+	log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
+	return false, errors.New("not enough containers to free up memory")
 
 cleanup: // Phase 2: Cleanup
-	if cleanedMB >= requiredMemoryMB { // if we'd actually free enough memory we do it, otherwise there's no point
-		for _, item := range containerToDismiss {
-			if item.pool.removeContainerFromIdle(item.cont) {
-				// Destroy the actual container resources (Docker/Containerd)
-				err := container.Destroy(item.cont.ID)
-				if err != nil {
-					return false, err
-				}
-				LocalResources.warmPoolUsedMem -= item.memory
-			}
+	dismissed := make([]*container.Container, 0, len(containerToDismiss))
+	for _, item := range containerToDismiss {
+		if item.pool.removeContainerFromIdle(item.cont) {
+			LocalResources.warmPoolUsedMem -= item.memory
+			dismissed = append(dismissed, item.cont)
 		}
-	} else {
-		log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
-		return false, errors.New("not enough containers to free up memory")
-
 	}
+	destroyAsync(dismissed)
 	return true, nil
 }
 
 // DeleteExpiredContainer is called by the container cleaner
-// Deletes expired warm container
+// Deletes expired warm container. The actual container removal happens
+// asynchronously.
 func DeleteExpiredContainer() {
 	now := time.Now().UnixNano()
 
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
+
+	var expired []*container.Container
 
 	for _, pool := range LocalResources.containerPools {
 		// Index to track the position of kept elements
@@ -349,16 +359,9 @@ func DeleteExpiredContainer() {
 			if now > warm.ExpirationTime {
 				// remove the expired container
 
-				// Update resources
-				memory, _ := container.GetMemoryMB(warm.ID)
-				LocalResources.warmPoolUsedMem -= memory
-
-				// Destroy the actual container
-				err := container.Destroy(warm.ID)
-				if err != nil {
-					log.Printf("Error while destroying container %s: %s\n", warm.ID, err)
-				}
-
+				// Update resources; the container is destroyed later
+				LocalResources.warmPoolUsedMem -= warm.MemoryMB
+				expired = append(expired, warm)
 			} else {
 				// container is still valid: Keep it
 				// Rewrite the element at the 'kept' position
@@ -375,6 +378,8 @@ func DeleteExpiredContainer() {
 		// Reslice to the new length
 		pool.idle = pool.idle[:kept]
 	}
+
+	destroyAsync(expired)
 }
 
 // ShutdownWarmContainersFor destroys warm containers of a given function
@@ -389,31 +394,21 @@ func ShutdownWarmContainersFor(f *function.Function) {
 		return
 	}
 
-	containersToDelete := make([]container.ContainerID, 0, len(fp.idle)) // we already know how long it'll need to be, so no need for reallocation
+	containersToDelete := make([]*container.Container, 0, len(fp.idle)) // we already know how long it'll need to be, so no need for reallocation
 
 	// Iterate over the idle slice directly
 	for i, warmed := range fp.idle {
 		log.Printf("Removing container with ID %s\n", warmed.ID)
 
-		memory, _ := container.GetMemoryMB(warmed.ID)
-		LocalResources.warmPoolUsedMem -= memory
-		containersToDelete = append(containersToDelete, warmed.ID)
+		LocalResources.warmPoolUsedMem -= warmed.MemoryMB
+		containersToDelete = append(containersToDelete, warmed)
 		fp.idle[i] = nil
 	}
 
 	// clear the slice
 	fp.idle = fp.idle[:0]
 
-	go func(contIDs []container.ContainerID) {
-		for _, contID := range contIDs {
-			// No need to update available resources here
-			if err := container.Destroy(contID); err != nil {
-				log.Printf("An error occurred while deleting %s: %v\n", contID, err)
-			} else {
-				log.Printf("Deleted %s\n", contID)
-			}
-		}
-	}(containersToDelete)
+	destroyAsync(containersToDelete)
 }
 
 // ShutdownAllContainers destroys all container (usually on termination)
