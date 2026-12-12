@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/config"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
 
@@ -28,10 +32,15 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 			return nil, err
 		}
 	}
-	return newContainer(image, f.TarFunctionCode, &ContainerOptions{
+	cont, err := newContainer(image, f.TarFunctionCode, &ContainerOptions{
 		MemoryMB: f.MemoryMB,
 		CPUQuota: f.CPUDemand,
 	})
+	if err != nil {
+		return nil, err
+	}
+	cont.FunctionVersion = f.Version
+	return cont, nil
 }
 
 func getImageForFunction(fun *function.Function) (string, error) {
@@ -104,6 +113,12 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		return cleanup(fmt.Errorf("failed to retrieve IP address for container: %v", err))
 	}
 
+	// The container is ready when its executor accepts connections.
+	err = readinessProbe(executorAddress(ipAddr))
+	if err != nil {
+		return cleanup(err)
+	}
+
 	container := &Container{
 		ID:            contID,
 		RequestsCount: 0,
@@ -126,7 +141,13 @@ func ipAddressOf(cont *Container) (string, error) {
 }
 
 // Execute interacts with the Executor running in the container to invoke the
-// function through a HTTP request.
+// function through a HTTP request. The container must be ready (see
+// newContainer): the request is sent once, and never retried, as the function
+// may have started executing before a failure.
+// An error means that the executor could not be reached or misbehaved; a
+// failure of the function itself is reported in the result (Success=false).
+// The returned duration (time spent waiting for the executor) is always 0, and
+// kept for compatibility.
 func Execute(cont *Container, req *executor.InvocationRequest) (*executor.InvocationResult, time.Duration, error) {
 	ipAddr, err := ipAddressOf(cont)
 	if err != nil {
@@ -134,26 +155,9 @@ func Execute(cont *Container, req *executor.InvocationRequest) (*executor.Invoca
 	}
 
 	postBody, _ := json.Marshal(req)
-	postBodyB := bytes.NewBuffer(postBody) // this buffer will be erased after send
-	resp, waitDuration, err := sendPostRequestWithRetries(fmt.Sprintf("http://%s:%d/invoke", ipAddr,
-		executor.DEFAULT_EXECUTOR_PORT), postBodyB)
+	resp, err := http.Post(fmt.Sprintf("http://%s/invoke", executorAddress(ipAddr)), "application/json", bytes.NewReader(postBody))
 	if err != nil {
-		if resp != nil {
-			buffer, err2 := io.ReadAll(resp.Body)
-			if err2 != nil {
-				return nil, waitDuration, fmt.Errorf("request to executor failed: %v - can't get response buffer: %v", err, err2)
-			}
-			return nil, waitDuration, fmt.Errorf("request to executor failed: %v - response: %s", err, buffer)
-		}
-		return nil, waitDuration, fmt.Errorf("request to executor failed: %v", err)
-	}
-
-	if resp.StatusCode != 200 {
-		buffer, err2 := io.ReadAll(resp.Body)
-		if err2 != nil {
-			return nil, waitDuration, fmt.Errorf("function invocation  %v failed with status %s: - can't get response buffer %v", req, resp.Status, err2)
-		}
-		return nil, waitDuration, fmt.Errorf("function invocation %v failed with status %s: %s", req, resp.Status, buffer)
+		return nil, 0, fmt.Errorf("request to executor failed: %v", err)
 	}
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
@@ -162,14 +166,57 @@ func Execute(cont *Container, req *executor.InvocationRequest) (*executor.Invoca
 		}
 	}(resp.Body)
 
+	if resp.StatusCode != 200 {
+		buffer, err2 := io.ReadAll(resp.Body)
+		if err2 != nil {
+			return nil, 0, fmt.Errorf("function invocation  %v failed with status %s: - can't get response buffer %v", req, resp.Status, err2)
+		}
+		return nil, 0, fmt.Errorf("function invocation %v failed with status %s: %s", req, resp.Status, buffer)
+	}
+
 	d := json.NewDecoder(resp.Body)
 	response := &executor.InvocationResult{}
 
 	err = d.Decode(response)
 	if err != nil {
-		return nil, waitDuration, fmt.Errorf("Parsing executor response failed: %v", err)
+		return nil, 0, fmt.Errorf("Parsing executor response failed: %v", err)
 	}
-	return response, waitDuration, nil
+	return response, 0, nil
+}
+
+func executorAddress(ipAddr string) string {
+	return net.JoinHostPort(ipAddr, strconv.Itoa(executor.DEFAULT_EXECUTOR_PORT))
+}
+
+// readinessProbe waits until the executor at the given address is ready.
+var readinessProbe = waitForExecutor
+
+// SetReadinessProbe replaces the function used to wait for a new container to
+// be ready (e.g., in tests).
+func SetReadinessProbe(probe func(addr string) error) {
+	readinessProbe = probe
+}
+
+// waitForExecutor waits until the executor at addr accepts TCP connections,
+// probing it at a fixed short interval. Opening a connection is harmless,
+// unlike sending an invocation, so it can be repeated freely.
+func waitForExecutor(addr string) error {
+	interval := time.Duration(config.GetInt(config.CONTAINER_READINESS_INTERVAL, 5)) * time.Millisecond
+	timeout := time.Duration(config.GetInt(config.CONTAINER_READINESS_TIMEOUT, 30)) * time.Second
+	dialTimeout := max(interval, 100*time.Millisecond)
+
+	deadline := time.Now().Add(timeout)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, dialTimeout)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("executor at %s not ready after %v: %v", addr, timeout, err)
+		}
+		time.Sleep(interval)
+	}
 }
 
 func GetMemoryMB(id ContainerID) (int64, error) {
@@ -182,43 +229,4 @@ func Destroy(id ContainerID) error {
 
 func GetLog(id ContainerID) (string, error) {
 	return cf.GetLog(id)
-}
-
-func sendPostRequestWithRetries(url string, body *bytes.Buffer) (*http.Response, time.Duration, error) {
-	const TIMEOUT_MILLIS = 30000
-	const MAX_BACKOFF_MILLIS = 1000
-	var backoffMillis = 50
-	var totalWaitMillis = 0
-	var attempts = 1
-
-	var err error
-
-	for totalWaitMillis < TIMEOUT_MILLIS {
-		resp, err := http.Post(url, "application/json", body)
-		if err == nil {
-			return resp, time.Duration(totalWaitMillis * int(time.Millisecond)), err
-		} else if attempts > 3 {
-			// It is common to have a failure after a cold start, so
-			// we avoid logging failures on the first attempt(s)
-			log.Printf("Warning: Retrying POST to executor (attempts: %d): %v\n", attempts, err)
-		}
-
-		time.Sleep(time.Duration(backoffMillis * int(time.Millisecond)))
-		totalWaitMillis += backoffMillis
-		attempts += 1
-
-		if backoffMillis < MAX_BACKOFF_MILLIS {
-			backoffMillis = minInt(backoffMillis*2, MAX_BACKOFF_MILLIS)
-		}
-	}
-
-	return nil, time.Duration(totalWaitMillis * int(time.Millisecond)), fmt.Errorf("exceeded max number of retries: %v", err)
-}
-
-func minInt(a, b int) int {
-	if a <= b {
-		return a
-	} else {
-		return b
-	}
 }

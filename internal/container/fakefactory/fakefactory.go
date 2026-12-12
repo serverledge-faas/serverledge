@@ -29,6 +29,10 @@ type Factory struct {
 	StartErr  error
 	// FailNextCreates makes the next n calls to Create fail.
 	FailNextCreates int
+	// ReadyErr and ReadyLatency control the readiness probe installed by
+	// Install.
+	ReadyErr     error
+	ReadyLatency time.Duration
 }
 
 func New() *Factory {
@@ -136,4 +140,16 @@ func (ff *Factory) Alive() int {
 	ff.mu.Lock()
 	defer ff.mu.Unlock()
 	return len(ff.memory)
+}
+
+// Install makes ff the container factory of the node, with a readiness probe
+// that does not contact any executor.
+func (ff *Factory) Install() {
+	container.SetFactory(ff)
+	container.SetReadinessProbe(func(string) error {
+		time.Sleep(ff.ReadyLatency)
+		ff.mu.Lock()
+		defer ff.mu.Unlock()
+		return ff.ReadyErr
+	})
 }

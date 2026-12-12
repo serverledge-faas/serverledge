@@ -19,6 +19,7 @@ type completionNotification struct {
 	offloaded bool
 	report    function.ExecutionReport
 	cont      *container.Container
+	discard   bool // the container must not be reused (e.g., it is broken)
 }
 
 // schedDecision wraps a action made by the scheduler.

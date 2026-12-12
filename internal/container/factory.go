@@ -35,6 +35,12 @@ type Container struct {
 	MemoryMB       int64   // memory limit set at creation
 	CPUDemand      float64 // CPU demand of the function at creation
 	IPAddress      string  // address of the executor, set when the container starts
+	// FunctionVersion is the Version of the function definition the
+	// container was created from (its code).
+	FunctionVersion int64
+	// Discard is set when the container must be removed instead of
+	// becoming idle (e.g., it is broken).
+	Discard bool
 }
 
 // cf is the container factory for the node

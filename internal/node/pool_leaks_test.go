@@ -47,7 +47,7 @@ func TestWarmAcquireWithoutCPUKeepsIdleContainer(t *testing.T) {
 	expectCounters(t, 128, 128, 1)
 	checkAccounting(t)
 
-	HandleCompletion(cf, f)
+	HandleCompletion(cf, f, false)
 	if _, warm, err := AcquireContainer(g, false); err != nil || !warm {
 		t.Errorf("b should start warm once CPUs are free: warm=%v err=%v", warm, err)
 	}
@@ -138,7 +138,7 @@ func TestAccountingUsesContainerResources(t *testing.T) {
 
 	updated := testFunction("a", 128)
 	updated.CPUDemand = 1
-	HandleCompletion(c, updated)
+	HandleCompletion(c, updated, false)
 	expectCounters(t, 0, 256, 0)
 	checkAccounting(t)
 

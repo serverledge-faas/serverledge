@@ -47,13 +47,14 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 			fmt.Printf("Failed to get log: %v\n", errLog)
 		}
 
-		// notify scheduler
-		completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, cont: cont, failed: true}
+		// The executor could not be reached or misbehaved: the container
+		// is likely broken, so the scheduler discards it.
+		completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, cont: cont, failed: true, discard: true}
 		return fmt.Errorf("[%s] Execution failed on container %v: %v ", r, cont.ID, err)
 	}
 
 	if !response.Success {
-		// notify scheduler
+		// The function failed, but the container is healthy: notify scheduler
 		completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, cont: cont, failed: true}
 		return fmt.Errorf("[%s] Function execution failed %v", r, cont.ID)
 	}

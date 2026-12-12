@@ -234,6 +234,9 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		f.MaxConcurrency = 1
 	}
 
+	// identifies this definition of the function (see InvalidateContainersFor)
+	f.Version = time.Now().UnixNano()
+
 	err = f.SaveToEtcd()
 	if err != nil {
 		log.Printf("Failed creation: %v\n", err)
@@ -241,8 +244,9 @@ func CreateOrUpdateFunction(c echo.Context) error {
 	}
 
 	if isUpdate {
-		// terminate any warm container after the update
-		node.ShutdownWarmContainersFor(&f)
+		// terminate any warm container after the update, and do not reuse
+		// the busy ones (they run the old code)
+		node.InvalidateContainersFor(f.Name, f.Version)
 	}
 
 	response := struct{ Created string }{f.Name}
@@ -271,8 +275,8 @@ func DeleteFunction(c echo.Context) error {
 		return c.String(http.StatusServiceUnavailable, "")
 	}
 
-	// Delete local warm containers
-	node.ShutdownWarmContainersFor(&f)
+	// Delete local warm containers, and do not reuse the busy ones
+	node.InvalidateContainersFor(f.Name, time.Now().UnixNano())
 
 	response := struct{ Deleted string }{f.Name}
 	return c.JSON(http.StatusOK, response)

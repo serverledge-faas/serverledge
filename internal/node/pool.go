@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
@@ -17,6 +18,15 @@ type ContainerPool struct {
 	// for better efficiently we now use slices here instead of linked lists
 	busy []*container.Container
 	idle []*container.Container
+	// containers created from a function definition older than minVersion
+	// (see function.Function.Version) are stale: they are not reused, and
+	// they are removed when they become idle.
+	minVersion int64
+}
+
+// isStale reports whether a container of this pool must not be reused.
+func (fp *ContainerPool) isStale(c *container.Container) bool {
+	return c.Discard || c.FunctionVersion < fp.minVersion
 }
 
 var NoWarmFoundErr = errors.New("no warm container is available")
@@ -49,7 +59,7 @@ func (fp *ContainerPool) popIdleContainer() (*container.Container, bool) {
 func (fp *ContainerPool) getReusableContainer(maxConcurrency int16) (*container.Container, bool) {
 	for _, elem := range fp.busy {
 		c := elem
-		if c.RequestsCount < maxConcurrency {
+		if c.RequestsCount < maxConcurrency && !fp.isStale(c) {
 			return c, true
 		}
 	}
@@ -153,9 +163,17 @@ func AcquireContainer(f *function.Function, onlyIfWarm bool) (*container.Contain
 	return c, false, err
 }
 
-func HandleCompletion(cont *container.Container, f *function.Function) {
+// HandleCompletion releases a container after an execution. If discard is
+// true (e.g., the container is broken), the container is not reused, and it is
+// removed once no request is running on it. The same happens to containers
+// running an outdated function definition.
+func HandleCompletion(cont *container.Container, f *function.Function, discard bool) {
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
+
+	if discard {
+		cont.Discard = true
+	}
 
 	if cont.RequestsCount <= 0 {
 		log.Printf("Container %s released more times than acquired (RequestsCount=%d); ignoring.", cont.ID, cont.RequestsCount)
@@ -165,6 +183,7 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 	cont.RequestsCount--
 	if cont.RequestsCount == 0 {
 		// the container is now idle and must be moved to the warm pool
+		// (or removed)
 		fp := GetContainerPool(f)
 		// Search the container index in the slice
 		idx := -1
@@ -185,6 +204,14 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 		fp.busy[idx] = fp.busy[lastIdx] // swap between last element and the one we want to delete
 		fp.busy[lastIdx] = nil          // nil to favor garbage collection
 		fp.busy = fp.busy[:lastIdx]     // pop the slice
+
+		if fp.isStale(cont) {
+			log.Printf("Removing container %s (discarded: %v, function version %d < %d)", cont.ID, cont.Discard, cont.FunctionVersion, fp.minVersion)
+			LocalResources.usedCPUs -= cont.CPUDemand
+			LocalResources.busyPoolUsedMem -= cont.MemoryMB
+			destroyAsync([]*container.Container{cont})
+			return
+		}
 
 		// finally, we add the container to the idle pool
 		cont.ExpirationTime = newExpirationTime()
@@ -265,6 +292,12 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 
 	fp := GetContainerPool(fun)
 	if startAsIdle {
+		if fp.isStale(cont) {
+			// the function has been updated meanwhile
+			LocalResources.warmPoolUsedMem -= cont.MemoryMB
+			destroyAsync([]*container.Container{cont})
+			return nil, fmt.Errorf("function %s updated during container creation", fun.Name)
+		}
 		cont.ExpirationTime = newExpirationTime()
 		fp.idle = append(fp.idle, cont)
 	} else {
@@ -324,13 +357,18 @@ func (fp *ContainerPool) removeContainerFromIdle(target *container.Container) bo
 	return false
 }
 
+// pendingDestroys tracks the containers being destroyed in the background.
+var pendingDestroys sync.WaitGroup
+
 // destroyAsync removes the given containers in the background.
 // The caller must have already removed them from the pools and released their
 // resources: the Docker daemon may take hundreds of milliseconds to remove a
 // container, and we must not hold LocalResources meanwhile.
 func destroyAsync(conts []*container.Container) {
 	for _, c := range conts {
+		pendingDestroys.Add(1)
 		go func(id container.ContainerID) {
+			defer pendingDestroys.Done()
 			if err := container.Destroy(id); err != nil {
 				log.Printf("Error while destroying container %s: %v\n", id, err)
 			}
@@ -430,14 +468,27 @@ func DeleteExpiredContainer() {
 // ShutdownWarmContainersFor destroys warm containers of a given function
 // Actual termination happens asynchronously.
 func ShutdownWarmContainersFor(f *function.Function) {
-	log.Printf("Shutting down warm containers for %s", f.Name)
+	InvalidateContainersFor(f.Name, 0)
+}
+
+// InvalidateContainersFor destroys the warm containers of the named function
+// (asynchronously), and marks its containers created from a definition older
+// than minVersion as stale: those currently busy are removed when they become
+// idle, instead of serving later requests with outdated code.
+func InvalidateContainersFor(name string, minVersion int64) {
+	log.Printf("Shutting down warm containers for %s", name)
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
-	fp, ok := LocalResources.containerPools[f.Name]
+	fp, ok := LocalResources.containerPools[name]
 	if !ok {
-		return
+		if minVersion == 0 {
+			return
+		}
+		fp = newContainerPool()
+		LocalResources.containerPools[name] = fp
 	}
+	fp.minVersion = max(fp.minVersion, minVersion)
 
 	containersToDelete := make([]*container.Container, 0, len(fp.idle)) // we already know how long it'll need to be, so no need for reallocation
 
@@ -497,6 +548,9 @@ func ShutdownAllContainers() {
 	LocalResources.usedCPUs = 0
 	LocalResources.busyPoolUsedMem = 0
 	LocalResources.warmPoolUsedMem = 0
+
+	// wait for containers being destroyed in the background (e.g., evicted)
+	pendingDestroys.Wait()
 
 }
 

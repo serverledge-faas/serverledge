@@ -26,6 +26,10 @@ type Function struct {
 	CustomImage     string   // used if custom runtime is chosen
 	SupportedArchs  []string // list of supported architectures by the runtime
 	Signature       *Signature
+	// Version identifies the definition of the function: it is set when the
+	// function is created or updated (Unix time in nanoseconds), so that
+	// containers running an older definition can be recognized.
+	Version int64
 }
 
 func (f *Function) getEtcdKey() string {

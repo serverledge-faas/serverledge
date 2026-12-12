@@ -31,7 +31,7 @@ func setupPolicy(t *testing.T, memoryMB int, queueCapacity int) *DefaultLocalPol
 	t.Helper()
 	installFakeFactory.Do(func() {
 		fakeFactory = fakefactory.New()
-		container.SetFactory(fakeFactory)
+		fakeFactory.Install()
 	})
 	viper.Set(config.POOL_MEMORY_MB, memoryMB)
 	viper.Set(config.POOL_CPUS, 1000.0)
@@ -233,7 +233,7 @@ func TestArrivalWaitsForCompletionHandling(t *testing.T) {
 
 	// The scheduler loop is in the middle of handleCompletion.
 	p.Lock()
-	node.HandleCompletion(d.cont, f)
+	node.HandleCompletion(d.cont, f, false)
 	late := newTestRequest(f)
 	arrived := make(chan struct{})
 	go func() { p.OnArrival(late); close(arrived) }()

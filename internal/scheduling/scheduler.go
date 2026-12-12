@@ -73,11 +73,11 @@ func handleCompletion(p Policy, c *completionNotification) {
 	// the release and OnCompletion to be atomic with respect to arrivals.
 	if l, ok := p.(sync.Locker); ok {
 		l.Lock()
-		node.HandleCompletion(c.cont, f)
+		node.HandleCompletion(c.cont, f, c.discard)
 		p.OnCompletion(f, &c.report)
 		l.Unlock()
 	} else {
-		node.HandleCompletion(c.cont, f)
+		node.HandleCompletion(c.cont, f, c.discard)
 		p.OnCompletion(f, &c.report)
 	}
 

@@ -13,7 +13,8 @@ import (
 func setupNode(t *testing.T, memoryMB int64, cpus float64) *fakefactory.Factory {
 	t.Helper()
 	ff := fakefactory.New()
-	container.SetFactory(ff)
+	pendingDestroys.Wait() // background destroys of a previous test
+	ff.Install()
 	LocalResources = Resources{
 		totalMemory:    memoryMB,
 		totalCPUs:      cpus,
@@ -153,12 +154,12 @@ func TestExtraReleaseIsIgnored(t *testing.T) {
 		t.Fatalf("second request should share the container: warm=%v err=%v", warm, err)
 	}
 
-	HandleCompletion(c, f) // first request done
+	HandleCompletion(c, f, false) // first request done
 	if c.RequestsCount != 1 || len(LocalResources.containerPools["a"].busy) != 1 {
 		t.Fatalf("after one release: count=%d, want the container still busy", c.RequestsCount)
 	}
-	HandleCompletion(c, f) // second request done
-	HandleCompletion(c, f) // spurious
+	HandleCompletion(c, f, false) // second request done
+	HandleCompletion(c, f, false) // spurious
 	if c.RequestsCount != 0 {
 		t.Errorf("RequestsCount = %d, want 0", c.RequestsCount)
 	}

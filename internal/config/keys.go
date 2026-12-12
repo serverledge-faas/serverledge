@@ -23,6 +23,12 @@ const POOL_CLEANUP_PERIOD = "janitor.interval"
 // container expiration time
 const CONTAINER_EXPIRATION_TIME = "container.expiration"
 
+// After starting a container, the node waits for its executor to accept
+// connections, probing it every container.readiness.interval milliseconds
+// (default: 5), for at most container.readiness.timeout seconds (default: 30).
+const CONTAINER_READINESS_INTERVAL = "container.readiness.interval"
+const CONTAINER_READINESS_TIMEOUT = "container.readiness.timeout"
+
 // offloading cache validity time for EdgeOnlypolicy
 const OFFLOADING_CACHE_VALIDITY = "offloading.cache.validity"
 
