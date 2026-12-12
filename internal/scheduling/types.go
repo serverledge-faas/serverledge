@@ -15,7 +15,7 @@ type scheduledRequest struct {
 
 type completionNotification struct {
 	failed    bool
-	funcName  string
+	fun       *function.Function // the function the container was acquired for
 	offloaded bool
 	report    function.ExecutionReport
 	cont      *container.Container

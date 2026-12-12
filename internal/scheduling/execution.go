@@ -48,13 +48,13 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 		}
 
 		// notify scheduler
-		completions <- &completionNotification{funcName: r.Fun.Name, offloaded: r.offloaded, cont: cont, failed: true}
+		completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, cont: cont, failed: true}
 		return fmt.Errorf("[%s] Execution failed on container %v: %v ", r, cont.ID, err)
 	}
 
 	if !response.Success {
 		// notify scheduler
-		completions <- &completionNotification{funcName: r.Fun.Name, offloaded: r.offloaded, cont: cont, failed: true}
+		completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, cont: cont, failed: true}
 		return fmt.Errorf("[%s] Function execution failed %v", r, cont.ID)
 	}
 
@@ -68,10 +68,8 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	r.ExecutionArea = node.LocalNode.Area
 	r.ExecutionNode = node.LocalNode.Key
 
-	node.HandleCompletion(cont, r.Fun)
-
-	// notify scheduler
-	completions <- &completionNotification{funcName: r.Fun.Name, offloaded: r.offloaded, report: *r.ExecutionReport, cont: cont, failed: false}
+	// notify scheduler, which releases the container
+	completions <- &completionNotification{fun: r.Fun, offloaded: r.offloaded, report: *r.ExecutionReport, cont: cont, failed: false}
 
 	return nil
 }

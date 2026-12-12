@@ -54,24 +54,24 @@ func Run(p Policy) {
 		case r = <-requests: // receive request
 			go p.OnArrival(r)
 		case c = <-completions:
-			f, found := function.GetFunction(c.funcName)
-			if !found {
-				log.Printf("Function %s not found", c.funcName)
-				continue
-			}
+			// This is the only place where a container is released after
+			// an execution (successful or not). We use the function the
+			// container was acquired for: looking it up again by name could
+			// hit etcd, and fails if the function has been deleted meanwhile.
+			f := c.fun
 			node.HandleCompletion(c.cont, f)
 			p.OnCompletion(f, &c.report)
 
 			if metrics.Enabled && !c.failed {
-				metrics.AddCompletedInvocation(c.funcName, !c.report.IsWarmStart)
+				metrics.AddCompletedInvocation(f.Name, !c.report.IsWarmStart)
 				if !c.offloaded {
-					metrics.AddFunctionDurationValue(c.funcName, c.report.Duration)
+					metrics.AddFunctionDurationValue(f.Name, c.report.Duration)
 					if !c.report.IsWarmStart {
-						metrics.AddFunctionInitTimeValue(c.funcName, c.report.InitTime)
+						metrics.AddFunctionInitTimeValue(f.Name, c.report.InitTime)
 					}
 				}
 				outputSize := len(c.report.Result)
-				metrics.AddFunctionOutputSizeValue(r.Fun.Name, float64(outputSize))
+				metrics.AddFunctionOutputSizeValue(f.Name, float64(outputSize))
 			}
 		}
 	}

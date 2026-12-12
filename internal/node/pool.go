@@ -150,6 +150,11 @@ func HandleCompletion(cont *container.Container, f *function.Function) {
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
+	if cont.RequestsCount <= 0 {
+		log.Printf("Container %s released more times than acquired (RequestsCount=%d); ignoring.", cont.ID, cont.RequestsCount)
+		return
+	}
+
 	cont.RequestsCount--
 	if cont.RequestsCount == 0 {
 		// the container is now idle and must be moved to the warm pool

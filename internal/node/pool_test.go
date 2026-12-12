@@ -227,3 +227,39 @@ func TestEvictionNotEnoughMemory(t *testing.T) {
 		t.Errorf("failed eviction destroyed %v", ids)
 	}
 }
+
+// S3: releasing a container more times than it was acquired must not corrupt
+// its request count or the memory accounting.
+func TestExtraReleaseIsIgnored(t *testing.T) {
+	setupNode(t, 512, 4)
+	f := testFunction("a", 256)
+	f.MaxConcurrency = 2
+
+	c, _, err := AcquireContainer(f, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2, warm, err := AcquireContainer(f, false); err != nil || !warm || c2 != c {
+		t.Fatalf("second request should share the container: warm=%v err=%v", warm, err)
+	}
+
+	HandleCompletion(c, f) // first request done
+	if c.RequestsCount != 1 || len(LocalResources.containerPools["a"].busy) != 1 {
+		t.Fatalf("after one release: count=%d, want the container still busy", c.RequestsCount)
+	}
+	HandleCompletion(c, f) // second request done
+	HandleCompletion(c, f) // spurious
+	if c.RequestsCount != 0 {
+		t.Errorf("RequestsCount = %d, want 0", c.RequestsCount)
+	}
+	if n := len(LocalResources.containerPools["a"].idle); n != 1 {
+		t.Errorf("idle containers = %d, want 1", n)
+	}
+	checkAccounting(t)
+
+	// The container is reused with a clean count.
+	if c3, warm, err := AcquireContainer(f, false); err != nil || !warm || c3 != c || c3.RequestsCount != 1 {
+		t.Errorf("reuse: warm=%v err=%v count=%d", warm, err, c.RequestsCount)
+	}
+	checkAccounting(t)
+}
