@@ -16,6 +16,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/cache"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
@@ -96,6 +97,11 @@ func RegisterTerminationHandler(e *echo.Echo) {
 
 			//stop container janitor
 			node.StopJanitor()
+
+			// write the rest of the event log, if any
+			if err := instrument.Disable(); err != nil {
+				log.Printf("Error while writing the event log: %v\n", err)
+			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

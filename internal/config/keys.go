@@ -127,6 +127,18 @@ const TRACING_ENABLED = "tracing.enabled"
 // Custom output file for traces
 const TRACING_OUTFILE = "tracing.outfile"
 
+// Enables the instrumentation for performance studies: timestamps of each
+// request in its execution report, and the node event log (see package
+// instrument)
+const INSTRUMENTATION_ENABLED = "instrumentation.enabled"
+
+// Path of the node event log (JSON lines)
+const INSTRUMENTATION_LOG = "instrumentation.log"
+
+// Records the wait and hold time of every acquisition of the node locks in the
+// event log (default: true)
+const INSTRUMENTATION_LOCKS = "instrumentation.locks"
+
 const WORKFLOW_ALWAYS_SAVE_PROGRESS = "workflow.always_save_progress"
 
 // Workflow offloading policy to use
