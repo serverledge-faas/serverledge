@@ -73,10 +73,10 @@ func handleCompletion(p Policy, c *completionNotification) {
 	// Policies that implement sync.Locker (e.g., DefaultLocalPolicy) need
 	// the release and OnCompletion to be atomic with respect to arrivals.
 	if l, ok := p.(sync.Locker); ok {
-		l.Lock()
+		h := instrument.Lock(l, "policy", "completion")
 		node.HandleCompletion(c.cont, f, c.discard)
 		p.OnCompletion(f, &c.report)
-		l.Unlock()
+		h.Unlock()
 	} else {
 		node.HandleCompletion(c.cont, f, c.discard)
 		p.OnCompletion(f, &c.report)

@@ -12,6 +12,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 )
 
 type ContainerPool struct {
@@ -106,8 +107,7 @@ func acquireNewMemory(mem int64, forWarmPool bool) (bool, int) {
 // (i) the warm container does not exist
 // (ii) there are not enough resources to start the container
 func acquireWarmContainer(f *function.Function) (*container.Container, error) {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "acquire_warm").Unlock()
 
 	fp := GetContainerPool(f)
 
@@ -172,8 +172,7 @@ func AcquireContainer(f *function.Function, onlyIfWarm bool) (*container.Contain
 // removed once no request is running on it. The same happens to containers
 // running an outdated function definition.
 func HandleCompletion(cont *container.Container, f *function.Function, discard bool) {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "release").Unlock()
 
 	if discard {
 		cont.Discard = true
@@ -235,8 +234,7 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 // AcquireResourcesEvicting is AcquireResourcesForNewContainer, and also
 // returns the number of idle containers evicted to free memory.
 func AcquireResourcesEvicting(fun *function.Function, forWarmPool bool) (bool, int) {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "reserve").Unlock()
 
 	if LocalResources.AvailableCPUs() < fun.CPUDemand {
 		return false, 0
@@ -294,8 +292,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		log.Printf("Failed container creation: %v\n", err)
 	}
 
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "created").Unlock()
 	endCreation(fun, startAsIdle, err != nil)
 	if err != nil {
 		return nil, err
@@ -327,14 +324,14 @@ func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback f
 	go func() {
 		cont, err := container.CreateContainer(fun, false)
 
-		LocalResources.Lock()
+		h := instrument.Lock(&LocalResources, "resources", "created_async")
 		endCreation(fun, false, err != nil)
 		if err == nil {
 			cont.RequestsCount = 1
 			fp := GetContainerPool(fun)
 			fp.busy = append(fp.busy, cont) // We immediately mark it as busy
 		}
-		LocalResources.Unlock()
+		h.Unlock()
 
 		if err != nil {
 			log.Printf("Failed container creation: %v\n", err)
@@ -435,8 +432,7 @@ cleanup: // Phase 2: Cleanup
 func DeleteExpiredContainer() {
 	now := time.Now().UnixNano()
 
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "expire").Unlock()
 
 	var expired []*container.Container
 
@@ -489,8 +485,7 @@ func ShutdownWarmContainersFor(f *function.Function) {
 // idle, instead of serving later requests with outdated code.
 func InvalidateContainersFor(name string, minVersion int64) {
 	log.Printf("Shutting down warm containers for %s", name)
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "invalidate").Unlock()
 
 	fp, ok := LocalResources.containerPools[name]
 	if !ok {
@@ -522,8 +517,7 @@ func InvalidateContainersFor(name string, minVersion int64) {
 // ShutdownAllContainers destroys all container (usually on termination)
 func ShutdownAllContainers() {
 	log.Printf("Shutting down ALL containers")
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "shutdown").Unlock()
 
 	for _, pool := range LocalResources.containerPools {
 		for i, warmed := range pool.idle {
@@ -569,8 +563,7 @@ func ShutdownAllContainers() {
 // CheckInvariants verifies that the resource accounting matches the content
 // of the container pools. It returns nil if the accounting is consistent.
 func CheckInvariants() error {
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
+	defer instrument.RLock(&LocalResources.RWMutex, "resources", "check").Unlock()
 
 	var errs []string
 	var busyMem, idleMem int64
@@ -616,8 +609,7 @@ func CheckInvariants() error {
 
 // WarmStatus foreach function returns the corresponding number of warm container available
 func WarmStatus() map[string]int {
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
+	defer instrument.RLock(&LocalResources.RWMutex, "resources", "warm_status").Unlock()
 	warmPool := make(map[string]int)
 	for funcName, pool := range LocalResources.containerPools {
 		warmPool[funcName] = len(pool.idle)

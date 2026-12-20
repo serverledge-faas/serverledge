@@ -199,7 +199,12 @@ func TestRequestTiming(t *testing.T) {
 			t.Errorf("request event %v", d)
 		}
 	}
-	_ = locks // checked once the locks are instrumented
+	for _, want := range []string{"policy/arrival", "policy/completion", "resources/acquire_warm",
+		"resources/release", "resources/reserve", "resources/created"} {
+		if !locks[want] {
+			t.Errorf("no lock event for %s: %v", want, locks)
+		}
+	}
 }
 
 // Without instrumentation, reports have no timing.

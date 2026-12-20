@@ -93,9 +93,9 @@ func (p *DefaultLocalPolicy) dispatchQueued() {
 				dropRequest(req)
 				// The resources have been released: other queued
 				// requests may use them now.
-				p.Lock()
+				h := instrument.Lock(p, "policy", "cold_failed_queued")
 				p.dispatchQueued()
-				p.Unlock()
+				h.Unlock()
 			})
 		} else if errors.Is(err, node.OutOfResourcesErr) {
 			return
@@ -120,10 +120,10 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 
 	}
 
-	p.Lock()
+	h := instrument.Lock(p, "policy", "arrival")
 	cont, _, err := node.AcquireContainer(r.Fun, true)
 	if err == nil {
-		p.Unlock()
+		h.Unlock()
 		if t := r.Timing; t != nil {
 			t.Acquired = instrument.Now()
 			t.Ready = t.Acquired
@@ -136,7 +136,7 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 		if ok, evicted := node.AcquireResourcesEvicting(r.Fun, false); ok {
 			// Resources are reserved: create the container without
 			// holding the mutex.
-			p.Unlock()
+			h.Unlock()
 			if t := r.Timing; t != nil {
 				t.Acquired = instrument.Now()
 				t.Evicted = evicted
@@ -146,7 +146,7 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 		}
 	} else if !errors.Is(err, node.OutOfResourcesErr) {
 		// other error
-		p.Unlock()
+		h.Unlock()
 		log.Printf("%v", err)
 		dropRequest(r)
 		return
@@ -160,10 +160,10 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 			t.Enqueued = instrument.Now() // before any dequeue: we hold the mutex
 		}
 		log.Printf("[%s] Added to queue (length=%d)\n", r, p.queue.len())
-		p.Unlock()
+		h.Unlock()
 		return
 	}
-	p.Unlock()
+	h.Unlock()
 	dropRequest(r)
 }
 
@@ -175,9 +175,9 @@ func (p *DefaultLocalPolicy) coldStart(r *scheduledRequest) {
 		// The resources have been released: queued requests may
 		// use them now.
 		dropRequest(r)
-		p.Lock()
+		h := instrument.Lock(p, "policy", "cold_failed")
 		p.dispatchQueued()
-		p.Unlock()
+		h.Unlock()
 		return
 	}
 	if t := r.Timing; t != nil {
