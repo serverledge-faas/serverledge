@@ -74,16 +74,20 @@ func newContainerPool() *ContainerPool {
 	}
 }
 
-func acquireNewMemory(mem int64, forWarmPool bool) bool {
+// acquireNewMemory acquires mem MB, evicting idle containers if needed, and
+// returns the number of containers evicted.
+func acquireNewMemory(mem int64, forWarmPool bool) (bool, int) {
 	if LocalResources.AvailableMemory() < mem {
-		return false
+		return false, 0
 	}
 
+	evicted := 0
 	if LocalResources.FreeMemory() < mem {
-		ok, err := dismissContainer(mem - LocalResources.FreeMemory())
-		if err != nil || !ok {
-			return false
+		n, err := dismissContainer(mem - LocalResources.FreeMemory())
+		if err != nil {
+			return false, 0
 		}
+		evicted = n
 	}
 
 	if forWarmPool {
@@ -92,7 +96,7 @@ func acquireNewMemory(mem int64, forWarmPool bool) bool {
 		LocalResources.busyPoolUsedMem += mem
 	}
 
-	return true
+	return true, evicted
 }
 
 // acquireWarmContainer acquires a warm container for a given function (if any).
@@ -224,15 +228,22 @@ func HandleCompletion(cont *container.Container, f *function.Function, discard b
 }
 
 func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) bool {
+	ok, _ := AcquireResourcesEvicting(fun, forWarmPool)
+	return ok
+}
+
+// AcquireResourcesEvicting is AcquireResourcesForNewContainer, and also
+// returns the number of idle containers evicted to free memory.
+func AcquireResourcesEvicting(fun *function.Function, forWarmPool bool) (bool, int) {
 	LocalResources.Lock()
 	defer LocalResources.Unlock()
 
 	if LocalResources.AvailableCPUs() < fun.CPUDemand {
-		return false
+		return false, 0
 	}
-	ok := acquireNewMemory(fun.MemoryMB, forWarmPool)
+	ok, evicted := acquireNewMemory(fun.MemoryMB, forWarmPool)
 	if !ok {
-		return false
+		return false, 0
 	}
 
 	if forWarmPool {
@@ -242,7 +253,7 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 		LocalResources.creatingBusyMem += fun.MemoryMB
 		LocalResources.creatingCPUs += fun.CPUDemand
 	}
-	return true
+	return true, evicted
 }
 
 // newExpirationTime returns the expiration time of a container that becomes
@@ -380,8 +391,9 @@ func destroyAsync(conts []*container.Container) {
 // It works in 2 phases: research (collect candidates) and cleanup (release them).
 // Containers are actually dismissed only if they free enough memory for the new function/container.
 // It must be called with LocalResources locked. Dismissed containers are
-// accounted as free immediately and destroyed asynchronously.
-func dismissContainer(requiredMemoryMB int64) (bool, error) {
+// accounted as free immediately and destroyed asynchronously. It returns the
+// number of containers dismissed.
+func dismissContainer(requiredMemoryMB int64) (int, error) {
 	log.Printf("Trying to dismiss containers to free up at least %d MB", requiredMemoryMB)
 	var cleanedMB int64 = 0
 	var containerToDismiss []itemToDismiss
@@ -403,7 +415,7 @@ func dismissContainer(requiredMemoryMB int64) (bool, error) {
 
 	// if we would not free enough memory, there's no point in dismissing anything
 	log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
-	return false, errors.New("not enough containers to free up memory")
+	return 0, errors.New("not enough containers to free up memory")
 
 cleanup: // Phase 2: Cleanup
 	dismissed := make([]*container.Container, 0, len(containerToDismiss))
@@ -414,7 +426,7 @@ cleanup: // Phase 2: Cleanup
 		}
 	}
 	destroyAsync(dismissed)
-	return true, nil
+	return len(dismissed), nil
 }
 
 // DeleteExpiredContainer is called by the container cleaner

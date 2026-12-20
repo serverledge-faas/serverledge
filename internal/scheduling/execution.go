@@ -7,6 +7,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/executor"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/node"
 )
 
@@ -38,6 +39,14 @@ func Execute(cont *container.Container, r *scheduledRequest, isWarm bool) error 
 	initTime := t0.Sub(r.Arrival).Seconds()
 
 	response, invocationWait, err := container.Execute(cont, &req)
+	if t := r.Timing; t != nil {
+		t.ExecStart = instrument.Stamp(t0)
+		t.ExecEnd = instrument.Now()
+		t.Container = cont.ID
+		if !isWarm {
+			t.Creation = cont.Creation
+		}
+	}
 
 	if err != nil {
 		logs, errLog := container.GetLog(cont.ID)

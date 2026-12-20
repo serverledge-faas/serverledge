@@ -11,6 +11,7 @@ import (
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
@@ -94,13 +95,49 @@ func handleCompletion(p Policy, c *completionNotification) {
 	}
 }
 
-// SubmitRequest submits a newly arrived request for scheduling and execution
-func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
-	schedRequest := scheduledRequest{
+// newScheduledRequest wraps r for the scheduler.
+func newScheduledRequest(r *function.Request) *scheduledRequest {
+	sr := &scheduledRequest{
 		Request:         r,
 		ExecutionReport: &function.ExecutionReport{},
 		decisionChannel: make(chan schedDecision, 1)}
-	requests <- &schedRequest
+	if instrument.Enabled() {
+		sr.Timing = &instrument.RequestTiming{Arrival: instrument.Stamp(r.Arrival)}
+	}
+	return sr
+}
+
+// requestDone records in the event log how a request ended.
+func requestDone(r *scheduledRequest, outcome string, err error) {
+	if !instrument.Enabled() {
+		return
+	}
+	ev := instrument.RequestEvent{T: "request", Ts: instrument.Now(), Request: r.Id(), Function: r.Fun.Name,
+		Outcome: outcome, Warm: r.IsWarmStart, Timing: r.Timing}
+	if err != nil {
+		ev.Error = err.Error()
+	}
+	instrument.Emit(ev)
+}
+
+// outcomeOf names how a request ended, for requestDone.
+func outcomeOf(d schedDecision, err error) string {
+	switch {
+	case d.action == DROP:
+		return "dropped"
+	case d.action == EXEC_REMOTE:
+		return "offloaded"
+	case err != nil:
+		return "failed"
+	default:
+		return "executed"
+	}
+}
+
+// SubmitRequest submits a newly arrived request for scheduling and execution
+func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
+	schedRequest := newScheduledRequest(r)
+	requests <- schedRequest
 
 	if telemetry.DefaultTracer != nil {
 		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling start")
@@ -117,26 +154,27 @@ func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
 		trace.SpanFromContext(r.Ctx).AddEvent("Scheduling complete")
 	}
 
+	var err error
 	if schedDecision.action == DROP {
 		//log.Printf("[%s] Dropping request", r)
-		return nil, node.OutOfResourcesErr
+		err = node.OutOfResourcesErr
 	} else if schedDecision.action == EXEC_REMOTE {
 		//log.Printf("Offloading request")
-		err := Offload(&schedRequest, schedDecision.remoteHost)
-		return schedRequest.ExecutionReport, err
+		err = Offload(schedRequest, schedDecision.remoteHost)
 	} else {
-		err := Execute(schedDecision.cont, &schedRequest, schedDecision.useWarm)
-		return schedRequest.ExecutionReport, err
+		err = Execute(schedDecision.cont, schedRequest, schedDecision.useWarm)
 	}
+	requestDone(schedRequest, outcomeOf(schedDecision, err), err)
+	if schedDecision.action == DROP {
+		return nil, err
+	}
+	return schedRequest.ExecutionReport, err
 }
 
 // SubmitAsyncRequest submits a newly arrived async request for scheduling and execution
 func SubmitAsyncRequest(r *function.Request) {
-	schedRequest := scheduledRequest{
-		Request:         r,
-		ExecutionReport: &function.ExecutionReport{},
-		decisionChannel: make(chan schedDecision, 1)}
-	requests <- &schedRequest // send async request
+	schedRequest := newScheduledRequest(r)
+	requests <- schedRequest // send async request
 
 	// wait on channel for scheduling action
 	schedDecision, ok := <-schedRequest.decisionChannel
@@ -146,6 +184,7 @@ func SubmitAsyncRequest(r *function.Request) {
 	}
 
 	var err error
+	defer func() { requestDone(schedRequest, outcomeOf(schedDecision, err), err) }()
 	if schedDecision.action == DROP {
 		publishAsyncResponse(r.Id(), function.Response{Success: false})
 	} else if schedDecision.action == EXEC_REMOTE {
@@ -155,7 +194,7 @@ func SubmitAsyncRequest(r *function.Request) {
 			publishAsyncResponse(r.Id(), function.Response{Success: false})
 		}
 	} else {
-		err = Execute(schedDecision.cont, &schedRequest, schedDecision.useWarm)
+		err = Execute(schedDecision.cont, schedRequest, schedDecision.useWarm)
 		if err != nil {
 			publishAsyncResponse(r.Id(), function.Response{Success: false})
 			return
