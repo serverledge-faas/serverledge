@@ -1,34 +1,20 @@
 package instrument
 
 import (
-	"bufio"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 )
 
-// readLog returns the lines of an event log, decoded.
 func readLog(t *testing.T, path string) []map[string]any {
 	t.Helper()
-	f, err := os.Open(path)
+	lines, err := ReadLog(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	var out []map[string]any
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			t.Fatalf("line %q: %v", sc.Text(), err)
-		}
-		out = append(out, m)
-	}
-	return out
+	return lines
 }
 
 func enable(t *testing.T, opts Options) string {

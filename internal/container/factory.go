@@ -2,6 +2,8 @@ package container
 
 import (
 	"io"
+
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 )
 
 // A Factory to create and manage container.
@@ -41,6 +43,8 @@ type Container struct {
 	// Discard is set when the container must be removed instead of
 	// becoming idle (e.g., it is broken).
 	Discard bool
+	// Creation: how long the creation took, if instrumentation was on.
+	Creation *instrument.CreationTiming
 }
 
 // cf is the container factory for the node

@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -186,4 +187,24 @@ func Dropped() int64 {
 		return w.dropped.Load()
 	}
 	return 0
+}
+
+// ReadLog decodes an event log (e.g., in tests).
+func ReadLog(path string) ([]map[string]any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []map[string]any
+	dec := json.NewDecoder(f)
+	for {
+		var m map[string]any
+		if err := dec.Decode(&m); err == io.EOF {
+			return out, nil
+		} else if err != nil {
+			return out, err
+		}
+		out = append(out, m)
+	}
 }
