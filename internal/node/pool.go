@@ -210,6 +210,7 @@ func HandleCompletion(cont *container.Container, f *function.Function, discard b
 
 		if fp.isStale(cont) {
 			log.Printf("Removing container %s (discarded: %v, function version %d < %d)", cont.ID, cont.Discard, cont.FunctionVersion, fp.minVersion)
+			instrument.ContainerChange("stale", cont.ID, f.Name, cont.MemoryMB)
 			LocalResources.usedCPUs -= cont.CPUDemand
 			LocalResources.busyPoolUsedMem -= cont.MemoryMB
 			destroyAsync([]*container.Container{cont})
@@ -303,6 +304,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		if fp.isStale(cont) {
 			// the function has been updated meanwhile
 			LocalResources.warmPoolUsedMem -= cont.MemoryMB
+			instrument.ContainerChange("stale", cont.ID, fun.Name, cont.MemoryMB)
 			destroyAsync([]*container.Container{cont})
 			return nil, fmt.Errorf("function %s updated during container creation", fun.Name)
 		}
@@ -343,9 +345,10 @@ func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback f
 }
 
 type itemToDismiss struct {
-	cont   *container.Container
-	pool   *ContainerPool
-	memory int64
+	cont     *container.Container
+	pool     *ContainerPool
+	memory   int64
+	function string
 }
 
 // removeContainerFromIdle removes a specific container from the idle pool.
@@ -397,11 +400,11 @@ func dismissContainer(requiredMemoryMB int64) (int, error) {
 
 	// Phase 1: Research
 	// We iterate through all pools to find idle containers to (potentially) remove.
-	for _, funPool := range LocalResources.containerPools {
+	for name, funPool := range LocalResources.containerPools {
 		for _, cont := range funPool.idle {
 			// We collect the pointer to the container and the pool reference
 			containerToDismiss = append(containerToDismiss,
-				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB})
+				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB, function: name})
 
 			cleanedMB += cont.MemoryMB
 			if cleanedMB >= requiredMemoryMB {
@@ -420,6 +423,7 @@ cleanup: // Phase 2: Cleanup
 		if item.pool.removeContainerFromIdle(item.cont) {
 			LocalResources.warmPoolUsedMem -= item.memory
 			dismissed = append(dismissed, item.cont)
+			instrument.ContainerChange("evicted", item.cont.ID, item.function, item.memory)
 		}
 	}
 	destroyAsync(dismissed)
@@ -436,7 +440,7 @@ func DeleteExpiredContainer() {
 
 	var expired []*container.Container
 
-	for _, pool := range LocalResources.containerPools {
+	for name, pool := range LocalResources.containerPools {
 		// Index to track the position of kept elements
 		// Basically, since we now have slices, we want to avoid modifying the slice length while we're iterating
 		// over it. So, we keep track of the element (containers) we want to keep, then we move them to the front of
@@ -453,6 +457,7 @@ func DeleteExpiredContainer() {
 				// Update resources; the container is destroyed later
 				LocalResources.warmPoolUsedMem -= warm.MemoryMB
 				expired = append(expired, warm)
+				instrument.ContainerChange("expired", warm.ID, name, warm.MemoryMB)
 			} else {
 				// container is still valid: Keep it
 				// Rewrite the element at the 'kept' position
@@ -505,6 +510,7 @@ func InvalidateContainersFor(name string, minVersion int64) {
 
 		LocalResources.warmPoolUsedMem -= warmed.MemoryMB
 		containersToDelete = append(containersToDelete, warmed)
+		instrument.ContainerChange("invalidated", warmed.ID, name, warmed.MemoryMB)
 		fp.idle[i] = nil
 	}
 

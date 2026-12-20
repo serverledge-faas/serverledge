@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -91,4 +92,55 @@ func TestNoCreationTimingWhenOff(t *testing.T) {
 	if c.Creation != nil {
 		t.Errorf("creation timing %+v with instrumentation off", *c.Creation)
 	}
+}
+
+// Containers removed by the node are logged with the reason.
+func TestContainerEvents(t *testing.T) {
+	setupNode(t, 256, 4)
+	stop := enableInstrumentation(t)
+	fA := testFunction("a", 128)
+	fB := testFunction("b", 256)
+
+	ca, _, err := AcquireContainer(fA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	HandleCompletion(ca, fA, false)           // idle
+	cb, _, err := AcquireContainer(fB, false) // evicts ca
+	if err != nil {
+		t.Fatal(err)
+	}
+	HandleCompletion(cb, fB, true) // discarded: stale
+
+	ca2, _, err := AcquireContainer(fA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	HandleCompletion(ca2, fA, false)
+	ca2.ExpirationTime = 0
+	DeleteExpiredContainer() // expired
+
+	ca3, _, err := AcquireContainer(fA, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	HandleCompletion(ca3, fA, false)
+	InvalidateContainersFor("a", 0) // invalidated
+
+	var got []string
+	for _, e := range eventsOf(stop(), "container") {
+		if e["event"] != "created" {
+			got = append(got, fmt.Sprintf("%s %s %s", e["event"], e["container"], e["fn"]))
+		}
+	}
+	want := []string{
+		fmt.Sprintf("evicted %s a", ca.ID),
+		fmt.Sprintf("stale %s b", cb.ID),
+		fmt.Sprintf("expired %s a", ca2.ID),
+		fmt.Sprintf("invalidated %s a", ca3.ID),
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("container events\n got %v\nwant %v", got, want)
+	}
+	checkAccounting(t)
 }
