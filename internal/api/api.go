@@ -15,6 +15,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/client"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 	"github.com/serverledge-faas/serverledge/internal/telemetry"
@@ -306,13 +307,13 @@ func GetServerStatus(c echo.Context) error {
 		loadAvgValues = []float64{loadAvg.LoadAverage1, loadAvg.LoadAverage5, loadAvg.LoadAverage10}
 	}
 
-	node.LocalResources.RLock()
+	h := instrument.RLock(&node.LocalResources.RWMutex, "resources", "status")
 	totalMem := node.LocalResources.TotalMemory()
 	availMem := node.LocalResources.AvailableMemory()
 	freeMem := node.LocalResources.FreeMemory()
 	totalCPU := node.LocalResources.TotalCPUs()
 	usedCPU := node.LocalResources.UsedCPUs()
-	node.LocalResources.RUnlock()
+	h.Unlock()
 
 	// TODO: use a different type
 	response := registration.StatusInformation{

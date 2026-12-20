@@ -12,6 +12,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 )
 
 type ContainerPool struct {
@@ -74,16 +75,20 @@ func newContainerPool() *ContainerPool {
 	}
 }
 
-func acquireNewMemory(mem int64, forWarmPool bool) bool {
+// acquireNewMemory acquires mem MB, evicting idle containers if needed, and
+// returns the number of containers evicted.
+func acquireNewMemory(mem int64, forWarmPool bool) (bool, int) {
 	if LocalResources.AvailableMemory() < mem {
-		return false
+		return false, 0
 	}
 
+	evicted := 0
 	if LocalResources.FreeMemory() < mem {
-		ok, err := dismissContainer(mem - LocalResources.FreeMemory())
-		if err != nil || !ok {
-			return false
+		n, err := dismissContainer(mem - LocalResources.FreeMemory())
+		if err != nil {
+			return false, 0
 		}
+		evicted = n
 	}
 
 	if forWarmPool {
@@ -92,7 +97,7 @@ func acquireNewMemory(mem int64, forWarmPool bool) bool {
 		LocalResources.busyPoolUsedMem += mem
 	}
 
-	return true
+	return true, evicted
 }
 
 // acquireWarmContainer acquires a warm container for a given function (if any).
@@ -102,8 +107,7 @@ func acquireNewMemory(mem int64, forWarmPool bool) bool {
 // (i) the warm container does not exist
 // (ii) there are not enough resources to start the container
 func acquireWarmContainer(f *function.Function) (*container.Container, error) {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "acquire_warm").Unlock()
 
 	fp := GetContainerPool(f)
 
@@ -168,8 +172,7 @@ func AcquireContainer(f *function.Function, onlyIfWarm bool) (*container.Contain
 // removed once no request is running on it. The same happens to containers
 // running an outdated function definition.
 func HandleCompletion(cont *container.Container, f *function.Function, discard bool) {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "release").Unlock()
 
 	if discard {
 		cont.Discard = true
@@ -207,6 +210,7 @@ func HandleCompletion(cont *container.Container, f *function.Function, discard b
 
 		if fp.isStale(cont) {
 			log.Printf("Removing container %s (discarded: %v, function version %d < %d)", cont.ID, cont.Discard, cont.FunctionVersion, fp.minVersion)
+			instrument.ContainerChange("stale", cont.ID, f.Name, cont.MemoryMB)
 			LocalResources.usedCPUs -= cont.CPUDemand
 			LocalResources.busyPoolUsedMem -= cont.MemoryMB
 			destroyAsync([]*container.Container{cont})
@@ -224,15 +228,21 @@ func HandleCompletion(cont *container.Container, f *function.Function, discard b
 }
 
 func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) bool {
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	ok, _ := AcquireResourcesEvicting(fun, forWarmPool)
+	return ok
+}
+
+// AcquireResourcesEvicting is AcquireResourcesForNewContainer, and also
+// returns the number of idle containers evicted to free memory.
+func AcquireResourcesEvicting(fun *function.Function, forWarmPool bool) (bool, int) {
+	defer instrument.Lock(&LocalResources, "resources", "reserve").Unlock()
 
 	if LocalResources.AvailableCPUs() < fun.CPUDemand {
-		return false
+		return false, 0
 	}
-	ok := acquireNewMemory(fun.MemoryMB, forWarmPool)
+	ok, evicted := acquireNewMemory(fun.MemoryMB, forWarmPool)
 	if !ok {
-		return false
+		return false, 0
 	}
 
 	if forWarmPool {
@@ -242,7 +252,7 @@ func AcquireResourcesForNewContainer(fun *function.Function, forWarmPool bool) b
 		LocalResources.creatingBusyMem += fun.MemoryMB
 		LocalResources.creatingCPUs += fun.CPUDemand
 	}
-	return true
+	return true, evicted
 }
 
 // newExpirationTime returns the expiration time of a container that becomes
@@ -283,8 +293,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		log.Printf("Failed container creation: %v\n", err)
 	}
 
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "created").Unlock()
 	endCreation(fun, startAsIdle, err != nil)
 	if err != nil {
 		return nil, err
@@ -295,6 +304,7 @@ func NewContainerWithAcquiredResources(fun *function.Function, startAsIdle bool,
 		if fp.isStale(cont) {
 			// the function has been updated meanwhile
 			LocalResources.warmPoolUsedMem -= cont.MemoryMB
+			instrument.ContainerChange("stale", cont.ID, fun.Name, cont.MemoryMB)
 			destroyAsync([]*container.Container{cont})
 			return nil, fmt.Errorf("function %s updated during container creation", fun.Name)
 		}
@@ -316,14 +326,14 @@ func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback f
 	go func() {
 		cont, err := container.CreateContainer(fun, false)
 
-		LocalResources.Lock()
+		h := instrument.Lock(&LocalResources, "resources", "created_async")
 		endCreation(fun, false, err != nil)
 		if err == nil {
 			cont.RequestsCount = 1
 			fp := GetContainerPool(fun)
 			fp.busy = append(fp.busy, cont) // We immediately mark it as busy
 		}
-		LocalResources.Unlock()
+		h.Unlock()
 
 		if err != nil {
 			log.Printf("Failed container creation: %v\n", err)
@@ -335,9 +345,10 @@ func NewContainerWithAcquiredResourcesAsync(fun *function.Function, okCallback f
 }
 
 type itemToDismiss struct {
-	cont   *container.Container
-	pool   *ContainerPool
-	memory int64
+	cont     *container.Container
+	pool     *ContainerPool
+	memory   int64
+	function string
 }
 
 // removeContainerFromIdle removes a specific container from the idle pool.
@@ -380,19 +391,20 @@ func destroyAsync(conts []*container.Container) {
 // It works in 2 phases: research (collect candidates) and cleanup (release them).
 // Containers are actually dismissed only if they free enough memory for the new function/container.
 // It must be called with LocalResources locked. Dismissed containers are
-// accounted as free immediately and destroyed asynchronously.
-func dismissContainer(requiredMemoryMB int64) (bool, error) {
+// accounted as free immediately and destroyed asynchronously. It returns the
+// number of containers dismissed.
+func dismissContainer(requiredMemoryMB int64) (int, error) {
 	log.Printf("Trying to dismiss containers to free up at least %d MB", requiredMemoryMB)
 	var cleanedMB int64 = 0
 	var containerToDismiss []itemToDismiss
 
 	// Phase 1: Research
 	// We iterate through all pools to find idle containers to (potentially) remove.
-	for _, funPool := range LocalResources.containerPools {
+	for name, funPool := range LocalResources.containerPools {
 		for _, cont := range funPool.idle {
 			// We collect the pointer to the container and the pool reference
 			containerToDismiss = append(containerToDismiss,
-				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB})
+				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB, function: name})
 
 			cleanedMB += cont.MemoryMB
 			if cleanedMB >= requiredMemoryMB {
@@ -403,7 +415,7 @@ func dismissContainer(requiredMemoryMB int64) (bool, error) {
 
 	// if we would not free enough memory, there's no point in dismissing anything
 	log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
-	return false, errors.New("not enough containers to free up memory")
+	return 0, errors.New("not enough containers to free up memory")
 
 cleanup: // Phase 2: Cleanup
 	dismissed := make([]*container.Container, 0, len(containerToDismiss))
@@ -411,10 +423,11 @@ cleanup: // Phase 2: Cleanup
 		if item.pool.removeContainerFromIdle(item.cont) {
 			LocalResources.warmPoolUsedMem -= item.memory
 			dismissed = append(dismissed, item.cont)
+			instrument.ContainerChange("evicted", item.cont.ID, item.function, item.memory)
 		}
 	}
 	destroyAsync(dismissed)
-	return true, nil
+	return len(dismissed), nil
 }
 
 // DeleteExpiredContainer is called by the container cleaner
@@ -423,12 +436,11 @@ cleanup: // Phase 2: Cleanup
 func DeleteExpiredContainer() {
 	now := time.Now().UnixNano()
 
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "expire").Unlock()
 
 	var expired []*container.Container
 
-	for _, pool := range LocalResources.containerPools {
+	for name, pool := range LocalResources.containerPools {
 		// Index to track the position of kept elements
 		// Basically, since we now have slices, we want to avoid modifying the slice length while we're iterating
 		// over it. So, we keep track of the element (containers) we want to keep, then we move them to the front of
@@ -445,6 +457,7 @@ func DeleteExpiredContainer() {
 				// Update resources; the container is destroyed later
 				LocalResources.warmPoolUsedMem -= warm.MemoryMB
 				expired = append(expired, warm)
+				instrument.ContainerChange("expired", warm.ID, name, warm.MemoryMB)
 			} else {
 				// container is still valid: Keep it
 				// Rewrite the element at the 'kept' position
@@ -477,8 +490,7 @@ func ShutdownWarmContainersFor(f *function.Function) {
 // idle, instead of serving later requests with outdated code.
 func InvalidateContainersFor(name string, minVersion int64) {
 	log.Printf("Shutting down warm containers for %s", name)
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "invalidate").Unlock()
 
 	fp, ok := LocalResources.containerPools[name]
 	if !ok {
@@ -498,6 +510,7 @@ func InvalidateContainersFor(name string, minVersion int64) {
 
 		LocalResources.warmPoolUsedMem -= warmed.MemoryMB
 		containersToDelete = append(containersToDelete, warmed)
+		instrument.ContainerChange("invalidated", warmed.ID, name, warmed.MemoryMB)
 		fp.idle[i] = nil
 	}
 
@@ -510,8 +523,7 @@ func InvalidateContainersFor(name string, minVersion int64) {
 // ShutdownAllContainers destroys all container (usually on termination)
 func ShutdownAllContainers() {
 	log.Printf("Shutting down ALL containers")
-	LocalResources.Lock()
-	defer LocalResources.Unlock()
+	defer instrument.Lock(&LocalResources, "resources", "shutdown").Unlock()
 
 	for _, pool := range LocalResources.containerPools {
 		for i, warmed := range pool.idle {
@@ -557,8 +569,7 @@ func ShutdownAllContainers() {
 // CheckInvariants verifies that the resource accounting matches the content
 // of the container pools. It returns nil if the accounting is consistent.
 func CheckInvariants() error {
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
+	defer instrument.RLock(&LocalResources.RWMutex, "resources", "check").Unlock()
 
 	var errs []string
 	var busyMem, idleMem int64
@@ -604,8 +615,7 @@ func CheckInvariants() error {
 
 // WarmStatus foreach function returns the corresponding number of warm container available
 func WarmStatus() map[string]int {
-	LocalResources.RLock()
-	defer LocalResources.RUnlock()
+	defer instrument.RLock(&LocalResources.RWMutex, "resources", "warm_status").Unlock()
 	warmPool := make(map[string]int)
 	for funcName, pool := range LocalResources.containerPools {
 		warmPool[funcName] = len(pool.idle)

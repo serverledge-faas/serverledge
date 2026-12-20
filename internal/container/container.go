@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
 
@@ -40,6 +41,10 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 		return nil, err
 	}
 	cont.FunctionVersion = f.Version
+	if cont.Creation != nil {
+		instrument.Emit(instrument.ContainerEvent{T: "container", Ts: instrument.Now(), Event: "created",
+			Container: cont.ID, Function: f.Name, MemoryMB: cont.MemoryMB, Creation: cont.Creation})
+	}
 	return cont, nil
 }
 
@@ -60,7 +65,15 @@ func getImageForFunction(fun *function.Function) (string, error) {
 
 // CreateContainer creates and starts a new container.
 func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, error) {
+	var timing *instrument.CreationTiming
+	if instrument.Enabled() {
+		timing = &instrument.CreationTiming{Start: instrument.Now()}
+	}
+	t0 := time.Now()
+
+	span := instrument.StartOp("create", "")
 	contID, err := cf.Create(image, opts) // cf = container factory
+	createDur := span.EndFor(contID, err)
 	if err != nil {
 		log.Printf("Failed container creation\n")
 		return nil, err
@@ -93,7 +106,11 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 			// assuming decodedCode is base64 encoded tar
 			r = bytes.NewReader(decodedCode)
 		}
+		span := instrument.StartOp("copy", contID)
 		err = cf.CopyToContainer(contID, r, "/app/")
+		if timing != nil {
+			timing.Copy = span.End(err)
+		}
 		if err != nil {
 			log.Printf("Failed code copy\n")
 			return cleanup(err)
@@ -101,22 +118,36 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 	}
 
 	// Starts the container after copying the code in it
+	span = instrument.StartOp("start", contID)
 	err = cf.Start(contID)
+	startDur := span.End(err)
 	if err != nil {
 		return cleanup(err)
 	}
 
 	// The address is assigned when the container starts and does not change
 	// afterwards (containers are never restarted): we look it up only once.
+	span = instrument.StartOp("inspect", contID)
 	ipAddr, err := cf.GetIPAddress(contID)
+	inspectDur := span.End(err)
 	if err != nil {
 		return cleanup(fmt.Errorf("failed to retrieve IP address for container: %v", err))
 	}
 
 	// The container is ready when its executor accepts connections.
+	span = instrument.StartOp("ready", contID)
 	err = readinessProbe(executorAddress(ipAddr))
+	readyDur := span.End(err)
 	if err != nil {
 		return cleanup(err)
+	}
+
+	if timing != nil {
+		timing.Create = createDur
+		timing.StartOp = startDur
+		timing.Inspect = inspectDur
+		timing.Ready = readyDur
+		timing.Total = time.Since(t0).Nanoseconds()
 	}
 
 	container := &Container{
@@ -125,6 +156,7 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 		MemoryMB:      opts.MemoryMB,
 		CPUDemand:     opts.CPUQuota,
 		IPAddress:     ipAddr,
+		Creation:      timing,
 	}
 
 	return container, nil
@@ -224,7 +256,10 @@ func GetMemoryMB(id ContainerID) (int64, error) {
 }
 
 func Destroy(id ContainerID) error {
-	return cf.Destroy(id)
+	span := instrument.StartOp("remove", id)
+	err := cf.Destroy(id)
+	span.End(err)
+	return err
 }
 
 func GetLog(id ContainerID) (string, error) {

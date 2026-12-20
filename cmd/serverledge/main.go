@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
@@ -69,6 +70,20 @@ func main() {
 		defer func() {
 			err = errors.Join(err, otelShutdown(context.Background()))
 		}()
+	}
+
+	if config.GetBool(config.INSTRUMENTATION_ENABLED, false) {
+		logFile := config.GetString(config.INSTRUMENTATION_LOG, "")
+		if logFile == "" {
+			logFile = fmt.Sprintf("events-%s.jsonl", time.Now().Format("20060102-150405"))
+		}
+		locks := config.GetBool(config.INSTRUMENTATION_LOCKS, true)
+		log.Printf("Enabling instrumentation, event log: %s (lock events: %v)\n", logFile, locks)
+		err := instrument.Enable(logFile, instrument.Options{Locks: locks, Start: map[string]any{
+			"node": node.LocalNode.Key, "area": node.LocalNode.Area}})
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	e := echo.New()

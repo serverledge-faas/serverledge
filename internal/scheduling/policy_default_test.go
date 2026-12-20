@@ -65,15 +65,11 @@ var reqCounter atomic.Int64
 
 func newTestRequest(f *function.Function) *scheduledRequest {
 	id := fmt.Sprintf("r%d", reqCounter.Add(1))
-	return &scheduledRequest{
-		Request: &function.Request{
-			Ctx:     context.WithValue(context.Background(), "ReqId", id),
-			Fun:     f,
-			Arrival: time.Now(),
-		},
-		ExecutionReport: &function.ExecutionReport{},
-		decisionChannel: make(chan schedDecision, 1),
-	}
+	return newScheduledRequest(&function.Request{
+		Ctx:     context.WithValue(context.Background(), "ReqId", id),
+		Fun:     f,
+		Arrival: time.Now(),
+	})
 }
 
 // queueLen returns the current length of the policy queue.

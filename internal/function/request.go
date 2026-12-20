@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 )
 
 // Request represents a single function invocation, with a ReqId, reference to the Function, parameters and metrics data
@@ -34,6 +36,9 @@ type ExecutionReport struct {
 	Output         string
 	ExecutionArea  string
 	ExecutionNode  string
+	// Timing follows the request through the node, if instrumentation is
+	// on (see package instrument).
+	Timing *instrument.RequestTiming `json:",omitempty"`
 }
 
 type Response struct {

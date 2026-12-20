@@ -18,6 +18,7 @@ import (
 	regName "github.com/google/go-containerregistry/pkg/name"
 	regRemote "github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/utils"
 )
 
@@ -39,8 +40,13 @@ func InitDockerContainerFactory() *DockerFactory {
 }
 
 func (cf *DockerFactory) Create(image string, opts *ContainerOptions) (ContainerID, error) {
-	if !cf.HasImage(image) {
-		_ = cf.PullImage(image)
+	span := instrument.StartOp("image_check", "")
+	hasImage := cf.HasImage(image)
+	span.End(nil)
+	if !hasImage {
+		span = instrument.StartOp("pull", "")
+		err := cf.PullImage(image)
+		span.End(err)
 		// error ignored, as we might still have a stale copy of the image
 	}
 
