@@ -52,6 +52,8 @@ type Workflow struct {
 	Tasks map[TaskId]Task
 	End   *EndTask
 
+	// prevTasks maps each task to its predecessors. It is set once, when the workflow is built or decoded, and must
+	// not be modified afterwards: a workflow (or a shallow copy of it) is used by many requests without locking.
 	prevTasks map[TaskId][]TaskId
 }
 
@@ -80,35 +82,47 @@ func (wflow *Workflow) add(task Task) {
 	wflow.Tasks[task.GetId()] = task // if already exists, overwrites!
 }
 
+// GetPreviousTasks returns the predecessors of a task. The result must not be modified.
 func (wflow *Workflow) GetPreviousTasks(task TaskId) []TaskId {
-	if wflow.prevTasks == nil {
-		wflow.computePreviousTasks()
-	}
-
-	return wflow.prevTasks[task]
+	return wflow.GetAllPreviousTasks()[task]
 }
 
+// GetAllPreviousTasks returns the predecessors of every task. The result must not be modified.
 func (wflow *Workflow) GetAllPreviousTasks() map[TaskId][]TaskId {
 	if wflow.prevTasks == nil {
-		wflow.computePreviousTasks()
+		// Not initialized. Do not store the result: other goroutines may be using this workflow.
+		return wflow.computePreviousTasks()
 	}
 
 	return wflow.prevTasks
 }
 
-func (wflow *Workflow) computePreviousTasks() {
-	wflow.prevTasks = make(map[TaskId][]TaskId)
-	visited := make(map[TaskId]bool)
-	for tid, _ := range wflow.Tasks {
-		wflow.prevTasks[tid] = make([]TaskId, 0)
-		visited[tid] = false
+// initPreviousTasks must be called when the tasks are complete, before the workflow is shared
+func (wflow *Workflow) initPreviousTasks() {
+	wflow.prevTasks = wflow.computePreviousTasks()
+}
+
+// computePreviousTasks does not modify the workflow
+func (wflow *Workflow) computePreviousTasks() map[TaskId][]TaskId {
+	prevTasks := make(map[TaskId][]TaskId, len(wflow.Tasks))
+	for tid := range wflow.Tasks {
+		prevTasks[tid] = make([]TaskId, 0)
 	}
 
+	if wflow.Start == nil {
+		// e.g., only the name is set in deletion requests
+		return prevTasks
+	}
+
+	visited := make(map[TaskId]bool)
 	toVisit := []Task{wflow.Start}
 
 	for len(toVisit) > 0 {
 		task := toVisit[0]
 		toVisit = toVisit[1:]
+		if visited[task.GetId()] {
+			continue // it was queued by more than one predecessor
+		}
 		visited[task.GetId()] = true
 
 		// task -> nextTask
@@ -126,17 +140,21 @@ func (wflow *Workflow) computePreviousTasks() {
 			panic("unknown task type")
 		}
 
-		for _, nextTask := range nextTasks {
-			if nextTask != "" {
-				if !slices.Contains(wflow.prevTasks[nextTask], task.GetId()) {
-					wflow.prevTasks[nextTask] = append(wflow.prevTasks[nextTask], task.GetId())
-				}
-				if !visited[nextTask] {
-					toVisit = append(toVisit, wflow.Tasks[nextTask])
-				}
+		for _, nextTaskId := range nextTasks {
+			if nextTaskId == "" {
+				continue
+			}
+			if !slices.Contains(prevTasks[nextTaskId], task.GetId()) {
+				prevTasks[nextTaskId] = append(prevTasks[nextTaskId], task.GetId())
+			}
+			// the next task may be missing if the workflow comes from malformed JSON
+			if nextTask, found := wflow.Tasks[nextTaskId]; found && !visited[nextTaskId] {
+				toVisit = append(toVisit, nextTask)
 			}
 		}
 	}
+
+	return prevTasks
 }
 
 func Visit(workflow *Workflow, taskId TaskId, excludeEnd bool) []Task {
@@ -186,7 +204,7 @@ func Visit(workflow *Workflow, taskId TaskId, excludeEnd bool) []Task {
 }
 
 func (wflow *Workflow) IsTaskEligibleForExecution(id TaskId, p *Progress) bool {
-	for _, prev := range wflow.prevTasks[id] {
+	for _, prev := range wflow.GetPreviousTasks(id) {
 		if p.Status[prev] == Pending {
 			return false
 		}
@@ -329,7 +347,7 @@ func getFromCache(name string) (*Workflow, bool) {
 		return nil, false
 	}
 	//cache hit
-	//return a safe copy of the workflow previously obtained
+	//return a copy of the workflow previously obtained. The copy is shallow: the maps are shared and must not be modified
 	fc := *cachedObj.(*Workflow)
 	return &fc, true
 }
@@ -1059,6 +1077,8 @@ func (wflow *Workflow) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
+
+	wflow.initPreviousTasks()
 	return nil
 }
 

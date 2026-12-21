@@ -232,7 +232,7 @@ func (c *ChoiceBranchBuilder) EndChoiceAndBuild() (*Workflow, error) {
 		}
 	}
 
-	return &c.builder.workflow, nil
+	return c.builder.complete(), nil
 }
 
 // ForEachBranch chains each (remaining) output of a choice node to the same subsequent node, then returns the Builder
@@ -411,14 +411,14 @@ func (b *Builder) Build() (*Workflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to chain fan-in to end node: %v", err)
 		}
-		return &b.workflow, nil
+		return b.complete(), nil
 	}
 
 	switch typedTask := b.prevNode.(type) {
 	case nil:
-		return &b.workflow, nil
+		return b.complete(), nil
 	case *EndTask:
-		return &b.workflow, nil
+		return b.complete(), nil
 	case UnaryTask:
 		err := typedTask.SetNext(b.workflow.End)
 		if err != nil {
@@ -427,7 +427,13 @@ func (b *Builder) Build() (*Workflow, error) {
 	default:
 		panic("Unsupported previous task:" + b.prevNode.String())
 	}
-	return &b.workflow, nil
+	return b.complete(), nil
+}
+
+// complete returns the workflow, after computing the information that depends on all its tasks
+func (b *Builder) complete() *Workflow {
+	b.workflow.initPreviousTasks()
+	return &b.workflow
 }
 
 func CreateEmptyWorkflow() (*Workflow, error) {
