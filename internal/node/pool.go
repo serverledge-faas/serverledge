@@ -1,10 +1,12 @@
 package node
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -351,21 +353,15 @@ type itemToDismiss struct {
 	function string
 }
 
-// removeContainerFromIdle removes a specific container from the idle pool.
+// removeContainerFromIdle removes a specific container from the idle pool,
+// keeping the others in order (the last one is the most recently used).
 func (fp *ContainerPool) removeContainerFromIdle(target *container.Container) bool {
-	for i, c := range fp.idle {
-		if c == target { // pointer comparison
-			// swap with the last element
-			lastIdx := len(fp.idle) - 1
-			fp.idle[i] = fp.idle[lastIdx]
-
-			fp.idle[lastIdx] = nil // for better garbage collection we delete the last element content before slicing
-
-			fp.idle = fp.idle[:lastIdx]
-			return true
-		}
+	i := slices.Index(fp.idle, target)
+	if i < 0 {
+		return false
 	}
-	return false
+	fp.idle = slices.Delete(fp.idle, i, i+1) // also clears the freed element
+	return true
 }
 
 // pendingDestroys tracks the containers being destroyed in the background.
@@ -389,37 +385,46 @@ func destroyAsync(conts []*container.Container) {
 
 // dismissContainer attempts to free memory by dismissing idle containers.
 // It works in 2 phases: research (collect candidates) and cleanup (release them).
+// The least recently used containers go first, whatever their function.
 // Containers are actually dismissed only if they free enough memory for the new function/container.
 // It must be called with LocalResources locked. Dismissed containers are
 // accounted as free immediately and destroyed asynchronously. It returns the
 // number of containers dismissed.
 func dismissContainer(requiredMemoryMB int64) (int, error) {
 	log.Printf("Trying to dismiss containers to free up at least %d MB", requiredMemoryMB)
-	var cleanedMB int64 = 0
-	var containerToDismiss []itemToDismiss
 
 	// Phase 1: Research
-	// We iterate through all pools to find idle containers to (potentially) remove.
+	// Collect the idle containers of all the functions and pick the ones that
+	// have been idle the longest. (Taking them in the map order would favor
+	// some functions: Go starts from a random slot, not from a random key.)
+	var candidates []itemToDismiss
 	for name, funPool := range LocalResources.containerPools {
 		for _, cont := range funPool.idle {
-			// We collect the pointer to the container and the pool reference
-			containerToDismiss = append(containerToDismiss,
+			candidates = append(candidates,
 				itemToDismiss{cont: cont, pool: funPool, memory: cont.MemoryMB, function: name})
-
-			cleanedMB += cont.MemoryMB
-			if cleanedMB >= requiredMemoryMB {
-				goto cleanup
-			}
 		}
 	}
+	// The keep-alive is the same for all, so the first to expire is the least
+	// recently used.
+	slices.SortFunc(candidates, func(a, b itemToDismiss) int {
+		return cmp.Compare(a.cont.ExpirationTime, b.cont.ExpirationTime)
+	})
 
-	// if we would not free enough memory, there's no point in dismissing anything
-	log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
-	return 0, errors.New("not enough containers to free up memory")
+	var cleanedMB int64 = 0
+	n := 0
+	for n < len(candidates) && cleanedMB < requiredMemoryMB {
+		cleanedMB += candidates[n].memory
+		n++
+	}
+	if cleanedMB < requiredMemoryMB {
+		// if we would not free enough memory, there's no point in dismissing anything
+		log.Printf("Not enough containers to free up at least %d MB (avail to dismiss: %d)", requiredMemoryMB, cleanedMB)
+		return 0, errors.New("not enough containers to free up memory")
+	}
 
-cleanup: // Phase 2: Cleanup
-	dismissed := make([]*container.Container, 0, len(containerToDismiss))
-	for _, item := range containerToDismiss {
+	// Phase 2: Cleanup
+	dismissed := make([]*container.Container, 0, n)
+	for _, item := range candidates[:n] {
 		if item.pool.removeContainerFromIdle(item.cont) {
 			LocalResources.warmPoolUsedMem -= item.memory
 			dismissed = append(dismissed, item.cont)
