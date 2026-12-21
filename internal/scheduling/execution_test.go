@@ -12,19 +12,32 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/node"
 )
 
-// S10: the executor address is looked up once, when the container is
-// created, and not at every invocation.
-func TestExecuteDoesNotLookUpAddress(t *testing.T) {
-	// A stub executor on the address returned by the fake factory.
+// serveExecutor serves handler on the address of the fake containers, until the
+// end of the test.
+func serveExecutor(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", executor.DEFAULT_EXECUTOR_PORT))
 	if err != nil {
 		t.Skipf("executor port not available: %v", err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(executor.InvocationResult{Success: true, Result: "ok"})
-	})}
+	srv := &http.Server{Handler: handler}
 	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		// All the tests use the same address and HTTP client: without this,
+		// the next one may send a request on a connection to this server,
+		// and fail with EOF.
+		http.DefaultClient.CloseIdleConnections()
+	})
+}
+
+// S10: the executor address is looked up once, when the container is
+// created, and not at every invocation.
+func TestExecuteDoesNotLookUpAddress(t *testing.T) {
+	// A stub executor on the address returned by the fake factory.
+	serveExecutor(t, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(executor.InvocationResult{Success: true, Result: "ok"})
+	})
 
 	setupPolicy(t, 512, 0)
 	completions = make(chan *completionNotification, 10)
@@ -91,15 +104,9 @@ func TestExecuteFailsFastAndDiscardsBrokenContainer(t *testing.T) {
 // S11: a function error (the executor answers Success=false) keeps the
 // container.
 func TestFunctionErrorKeepsContainer(t *testing.T) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", executor.DEFAULT_EXECUTOR_PORT))
-	if err != nil {
-		t.Skipf("executor port not available: %v", err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	serveExecutor(t, func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(executor.InvocationResult{Success: false})
-	})}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
+	})
 
 	setupPolicy(t, 512, 0)
 	completions = make(chan *completionNotification, 10)

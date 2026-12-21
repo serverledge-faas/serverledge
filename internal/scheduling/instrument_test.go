@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -20,11 +19,7 @@ import (
 // is closed.
 func stubExecutor(t *testing.T, started chan<- struct{}, gate <-chan struct{}) {
 	t.Helper()
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", executor.DEFAULT_EXECUTOR_PORT))
-	if err != nil {
-		t.Skipf("executor port not available: %v", err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveExecutor(t, func(w http.ResponseWriter, r *http.Request) {
 		var req executor.InvocationRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if _, ok := req.Params["wait"]; ok {
@@ -32,9 +27,7 @@ func stubExecutor(t *testing.T, started chan<- struct{}, gate <-chan struct{}) {
 			<-gate
 		}
 		_ = json.NewEncoder(w).Encode(executor.InvocationResult{Success: true, Result: "ok"})
-	})}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	})
 }
 
 // runScheduler runs the scheduler loop on p until the end of the test.
