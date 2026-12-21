@@ -159,14 +159,6 @@ func (cf *DockerFactory) GetIPAddress(contID ContainerID) (string, error) {
 	return "", fmt.Errorf("container %s has no IP address", contID)
 }
 
-func (cf *DockerFactory) GetMemoryMB(contID ContainerID) (int64, error) {
-	contJson, err := cf.cli.ContainerInspect(cf.ctx, contID)
-	if err != nil {
-		return -1, err
-	}
-	return contJson.HostConfig.Memory / 1048576, nil
-}
-
 func (cf *DockerFactory) GetLog(contID ContainerID) (string, error) {
 	logsReader, err := cf.cli.ContainerLogs(cf.ctx, contID, container.LogsOptions{
 		ShowStdout: true,

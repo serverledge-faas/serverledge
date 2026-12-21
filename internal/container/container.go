@@ -251,10 +251,6 @@ func waitForExecutor(addr string) error {
 	}
 }
 
-func GetMemoryMB(id ContainerID) (int64, error) {
-	return cf.GetMemoryMB(id)
-}
-
 func Destroy(id ContainerID) error {
 	span := instrument.StartOp("remove", id)
 	err := cf.Destroy(id)

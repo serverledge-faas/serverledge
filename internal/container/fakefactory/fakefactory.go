@@ -12,17 +12,15 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/container"
 )
 
-// Factory is an in-memory container factory for tests. Destroy and GetMemoryMB can
-// be made slow, to mimic the latency of the Docker daemon.
+// Factory is an in-memory container factory for tests. Destroy can be made
+// slow, to mimic the latency of the Docker daemon.
 type Factory struct {
 	mu             sync.Mutex
 	next           int
 	memory         map[container.ContainerID]int64
 	destroyed      []container.ContainerID
-	inspectCalls   int
 	ipCalls        int
 	DestroyLatency time.Duration
-	InspectLatency time.Duration
 	CreateLatency  time.Duration
 	// CreateErr and StartErr, if set, make Create and Start fail.
 	CreateErr error
@@ -73,18 +71,6 @@ func (ff *Factory) Destroy(id container.ContainerID) error {
 	return nil
 }
 
-func (ff *Factory) GetMemoryMB(id container.ContainerID) (int64, error) {
-	time.Sleep(ff.InspectLatency)
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	ff.inspectCalls++
-	m, ok := ff.memory[id]
-	if !ok {
-		return -1, fmt.Errorf("no such container: %s", id)
-	}
-	return m, nil
-}
-
 // DestroyedIDs returns the containers destroyed so far.
 func (ff *Factory) DestroyedIDs() []container.ContainerID {
 	ff.mu.Lock()
@@ -112,13 +98,6 @@ func (ff *Factory) GetIPAddress(container.ContainerID) (string, error) {
 	defer ff.mu.Unlock()
 	ff.ipCalls++
 	return "127.0.0.1", nil
-}
-
-// InspectCalls returns how many times GetMemoryMB was called.
-func (ff *Factory) InspectCalls() int {
-	ff.mu.Lock()
-	defer ff.mu.Unlock()
-	return ff.inspectCalls
 }
 
 // IPCalls returns how many times GetIPAddress was called.

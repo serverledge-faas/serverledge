@@ -43,7 +43,7 @@ func checkAccounting(t *testing.T) {
 }
 
 // S1: an eviction must not hold the node lock while the Docker daemon removes
-// the container, and must not inspect containers to learn their memory.
+// the container.
 func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	ff := setupNode(t, 512, 4)
 	fA := testFunction("a", 256)
@@ -55,7 +55,6 @@ func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	checkAccounting(t)
 
 	ff.DestroyLatency = 500 * time.Millisecond
-	ff.InspectLatency = 100 * time.Millisecond
 
 	// While the eviction runs, another goroutine reads the node status.
 	start := time.Now()
@@ -66,9 +65,6 @@ func TestEvictionDoesNotBlockOnDestroy(t *testing.T) {
 	}
 	if elapsed > 100*time.Millisecond {
 		t.Errorf("AcquireContainer took %v: eviction is blocking on Docker", elapsed)
-	}
-	if ff.InspectCalls() != 0 {
-		t.Errorf("eviction inspected containers %d times; it should use the known memory", ff.InspectCalls())
 	}
 	if got := LocalResources.busyPoolUsedMem; got != 256 {
 		t.Errorf("busy memory = %d, want 256", got)
@@ -98,15 +94,11 @@ func TestExpiryDoesNotBlockOnDestroy(t *testing.T) {
 	}
 
 	ff.DestroyLatency = 500 * time.Millisecond
-	ff.InspectLatency = 100 * time.Millisecond
 
 	start := time.Now()
 	DeleteExpiredContainer()
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
 		t.Errorf("DeleteExpiredContainer took %v: expiry is blocking on Docker", elapsed)
-	}
-	if ff.InspectCalls() != 0 {
-		t.Errorf("expiry inspected containers %d times", ff.InspectCalls())
 	}
 	if got := LocalResources.warmPoolUsedMem; got != 0 {
 		t.Errorf("warm memory = %d, want 0", got)
