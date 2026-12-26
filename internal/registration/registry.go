@@ -3,6 +3,7 @@ package registration
 import (
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"path"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hexablock/vivaldi"
@@ -32,8 +34,9 @@ var nearestNeighbors []NodeRegistration
 var neighborInfo map[string]*StatusInformation
 var neighbors map[string]NodeRegistration
 
-var remoteOffloadingTarget NodeRegistration
-var remoteOffloadingTargetLatencyMs float64
+// Written by the monitoring goroutine, read by every request that is offloaded.
+var remoteOffloadingTarget atomic.Pointer[NodeRegistration] // nil if there is none
+var remoteOffloadingTargetLatencyMs atomic.Uint64           // bits of a float64
 
 var VivaldiClient *vivaldi.Client
 var SelfRegistration *NodeRegistration
@@ -301,18 +304,19 @@ func globalMonitoring() {
 }
 
 func updateLatencyToOffloadingTarget() {
-	if remoteOffloadingTarget.Key == "" {
-		remoteOffloadingTargetLatencyMs = 9999.0
+	target := remoteOffloadingTarget.Load()
+	if target == nil {
+		setRemoteOffloadingTargetLatencyMs(9999.0)
 		return
 	}
 
-	hostAndPort := fmt.Sprintf("%s:%d", remoteOffloadingTarget.IPAddress, remoteOffloadingTarget.APIPort)
+	hostAndPort := fmt.Sprintf("%s:%d", target.IPAddress, target.APIPort)
 	latency, err := tcpLatency(hostAndPort)
 	if err != nil {
 		log.Println(err)
 	} else {
 		log.Printf("Latency for remote offloading target is %v (ms)", latency)
-		remoteOffloadingTargetLatencyMs = max(0.1, latency)
+		setRemoteOffloadingTargetLatencyMs(max(0.1, latency))
 	}
 }
 
@@ -333,7 +337,7 @@ func updateRemoteOffloadingTarget() {
 	remoteArea := config.GetString(config.REGISTRY_REMOTE_AREA, "")
 	if remoteArea == "" {
 		log.Printf("No remote area is configured; vertical offloading disabled")
-		remoteOffloadingTarget = NodeRegistration{}
+		remoteOffloadingTarget.Store(nil)
 		return
 	}
 
@@ -344,7 +348,7 @@ func updateRemoteOffloadingTarget() {
 	if err == nil && len(lbs) > 0 {
 		for _, lb := range lbs {
 			log.Printf("Using LB as offloading target: %v", lb.NodeID)
-			remoteOffloadingTarget = lb
+			remoteOffloadingTarget.Store(&lb)
 			return
 		}
 	}
@@ -352,7 +356,7 @@ func updateRemoteOffloadingTarget() {
 	remoteNode, err := GetOneNodeInArea(remoteArea, false)
 	if err == nil {
 		log.Printf("Using as offloading target: %v", remoteNode.NodeID)
-		remoteOffloadingTarget = remoteNode
+		remoteOffloadingTarget.Store(&remoteNode)
 	}
 }
 
@@ -433,15 +437,23 @@ func GetPeerFromKey(key string) *NodeRegistration {
 	return &reg
 }
 
+// GetRemoteOffloadingTarget returns the node or load balancer of the remote
+// area that receives offloaded requests, or nil. It must not be modified.
 func GetRemoteOffloadingTarget() *NodeRegistration {
-	if remoteOffloadingTarget.Key != "" {
-		return &remoteOffloadingTarget
-	}
-	return nil
+	return remoteOffloadingTarget.Load()
+}
+
+// SetRemoteOffloadingTarget is what the monitoring does; exported for tests.
+func SetRemoteOffloadingTarget(target *NodeRegistration) {
+	remoteOffloadingTarget.Store(target)
+}
+
+func setRemoteOffloadingTargetLatencyMs(latency float64) {
+	remoteOffloadingTargetLatencyMs.Store(math.Float64bits(latency))
 }
 
 func GetRemoteOffloadingTargetLatencyMs() float64 {
-	return remoteOffloadingTargetLatencyMs
+	return math.Float64frombits(remoteOffloadingTargetLatencyMs.Load())
 }
 
 func GetFullNeighborInfo() map[string]*StatusInformation {

@@ -70,6 +70,7 @@ func InvokeFunction(c echo.Context) error {
 	r.Fun = fun
 	r.Params = invocationRequest.Params
 	r.Arrival = time.Now()
+	r.Class = invocationRequest.QoSClass
 	r.MaxRespT = invocationRequest.QoSMaxRespT
 	r.CanDoOffloading = invocationRequest.CanDoOffloading
 	r.Async = invocationRequest.Async

@@ -79,6 +79,7 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 		log.Print(err)
 		return err
 	}
+	defer closeBody(resp)
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusTooManyRequests {
 			return node.OutOfResourcesErr
@@ -87,25 +88,34 @@ func Offload(r *scheduledRequest, serverUrl string) error {
 	}
 
 	var response function.Response
-	defer func(Body io.ReadCloser) {
-		err := Body.Close()
-		if err != nil {
-			fmt.Printf("Error while closing offload response body: %s\n", err)
-		}
-	}(resp.Body)
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
 	if err = json.Unmarshal(body, &response); err != nil {
 		return err
 	}
 	now := time.Now()
 
 	originalArrivalTime := r.Arrival
+	if r.Timing != nil {
+		response.ExecutionReport.Timing = r.Timing // that of this node, not of the remote one
+	}
 	r.ExecutionReport = &response.ExecutionReport // switching execution report
 	r.ResponseTime = now.Sub(originalArrivalTime).Seconds()
 	r.OffloadLatency = now.Sub(sendingTime).Seconds() - r.Duration - r.InitTime
 	r.offloaded = true
 
 	return nil
+}
+
+// closeBody reads what is left of a response and closes it, so that its
+// connection can be used again, also after an error.
+func closeBody(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if err := resp.Body.Close(); err != nil {
+		log.Printf("Error while closing offload response body: %v\n", err)
+	}
 }
 
 func OffloadAsync(r *function.Request, serverUrl string) error {
@@ -126,6 +136,7 @@ func OffloadAsync(r *function.Request, serverUrl string) error {
 		log.Print(err)
 		return err
 	}
+	defer closeBody(resp)
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Remote returned: %v", resp.StatusCode)
 	}
