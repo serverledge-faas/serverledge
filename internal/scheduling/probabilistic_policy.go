@@ -18,13 +18,17 @@ import (
 // computes them periodically. The requests that stay are served as by
 // DefaultLocalPolicy, with its queue.
 //
-// If what is chosen for a request is not possible, the fallback decides
-// (config.SCHEDULING_PROBABILISTIC_FALLBACK). With fallbackCloud and
-// fallbackDrop, a request that cannot be offloaded, or for which there is no node
-// to offload to, stays on the node; if there is no room for it, it is offloaded
-// to the remote area, if it can be, or dropped. With fallbackRedraw, the choice is
-// repeated among the other actions, in proportion to their shares; if none is
-// left, the request is offloaded to the remote area, if it can be, or dropped.
+// If what is chosen for a request is not possible, because there is no room on the
+// node or no node to offload to, the fallback decides
+// (config.SCHEDULING_PROBABILISTIC_FALLBACK): the request is offloaded to the
+// remote area, if there is one (fallbackCloud), or dropped (fallbackDrop), or the
+// choice is repeated among the other actions, in proportion to their shares
+// (fallbackRedraw). If none of them is left, the request is dropped, unless it is
+// for lack of room on the node: then it is offloaded to the remote area, if possible.
+//
+// A request that must not be offloaded, e.g. because a peer has offloaded it here,
+// stays on the node when the choice is to offload it, if there is room for it; with
+// fallbackRedraw, it is executed or dropped, in proportion to these two shares.
 //
 // The class counts only for this choice: the node serves the requests that stay
 // in the same way, whatever their class. A function without valid shares keeps
@@ -247,21 +251,32 @@ func (o *odds) draw() choice {
 func (p *ProbabilisticPolicy) OnArrival(r *scheduledRequest) {
 	o := oddsFor(r.Fun.Name, r.Class)
 	c := o.draw()
-	done := p.try(r, c)
-	if p.fallback == fallbackRedraw {
-		for !done && c != chooseNothing {
-			o[c] = 0
-			c = o.draw()
-			done = p.try(r, c)
-		}
-	} else if !done && c != chooseLocal {
-		done = p.try(r, chooseLocal)
-	}
-	if done || (p.fallback != fallbackDrop && p.try(r, chooseCloud)) {
+	if p.try(r, c) || p.fallBack(r, c, &o) {
 		return
 	}
-	log.Printf("Dropping %s: no room on the node", r)
+	log.Printf("Dropping %s: no room on the node, or no node to offload it to", r)
 	dropRequest(r)
+}
+
+// fallBack finds something else to do with r, for which c is not possible, or
+// returns false.
+func (p *ProbabilisticPolicy) fallBack(r *scheduledRequest, c choice, o *odds) bool {
+	if p.fallback == fallbackRedraw {
+		noRoom := false
+		for c != chooseNothing {
+			noRoom = noRoom || c == chooseLocal
+			o[c] = 0
+			c = o.draw()
+			if p.try(r, c) {
+				return true
+			}
+		}
+		return noRoom && p.try(r, chooseCloud)
+	}
+	if !r.CanDoOffloading {
+		return c != chooseLocal && p.try(r, chooseLocal)
+	}
+	return p.fallback == fallbackCloud && p.try(r, chooseCloud)
 }
 
 // try does what c says with r, or returns false if it is not possible.

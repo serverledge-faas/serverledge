@@ -14,40 +14,45 @@ invocation; it is `false` if missing):
    offloaded to the remote area or to a peer, or is dropped;
 2. if it stays, it is served as by the `default` policy: a warm container, a new
    one, or a place in the queue (`scheduler.queue.capacity`);
-3. if there is no room for it on the node, `scheduler.probabilistic.fallback`
-   decides (see below).
+3. if what was decided is not possible, because there is no room on the node or no
+   suitable node to offload to, `scheduler.probabilistic.fallback` decides.
 
 The fallback is one of:
 
-- `cloud` (default): the request is offloaded to the remote area;
+- `cloud` (default): the request is offloaded to the remote area, or dropped if it
+  has no suitable node;
 - `drop`: it is dropped;
 - `redraw`: the choice is repeated among the other actions, in proportion to their
   shares. With `local: 0.5, cloud: 0.1, edge: 0.3` (and 0.1 dropped), a request that
   finds the node full is offloaded to the remote area with probability 0.2 and to a
   peer with 0.6, and is dropped with 0.2. If no other action has a share, the
-  request is offloaded to the remote area.
-
-What cannot be offloaded is dropped.
+  request is dropped, unless it is for lack of room on the node: then it is
+  offloaded to the remote area, if possible.
 
 The peer is one of the nearest that can run the function and have enough memory,
 drawn with probabilities proportional to the memory that running functions do not
 use. Nodes ask their peers for it every `registry.nearby.interval` seconds. A
 request is offloaded once: the node that receives it executes or drops it.
 
-A function without valid shares keeps all its requests, so only what does not
-fit is offloaded (or dropped, with that fallback). This is the case of a
-function created after the last update, of all the functions before the first
-one, and of all of them when the shares expire because the controller has
-stopped.
+A function without valid shares keeps all its requests, so the fallback applies
+only to those that do not fit. This is the case of a function created after the
+last update, of all the functions before the first one, and of all of them when
+the shares expire because the controller has stopped.
 
-Requests that cannot be offloaded, among them those that come from a peer, or for
-which there is no suitable node, stay on the node. With `redraw`, instead, the
-choice is repeated here too, among what is possible for them: one from a peer is
-executed or dropped, in proportion to those two shares.
+A request that must not be offloaded, for its `CanDoOffloading` or because it
+comes from a peer, stays on the node when the choice is to offload it, and is
+dropped if there is no room. With `redraw`, it is executed or dropped, in
+proportion to these two shares.
 
-Some special cases, with the default fallback: `local: 1` offloads only when the
-node is full; `local: 0, cloud: 1` offloads everything; `local: 0.7, cloud: 0`
-accepts 70% of the requests and drops the others.
+Some special cases:
+
+| Shares | Fallback | Requests are |
+|---|---|---|
+| `local: 1` | `cloud` | offloaded only when the node is full |
+| `local: 1` | `drop` | never offloaded |
+| `cloud: 1` | `drop` | all executed in the remote area |
+| `edge: 1` | `drop` | all executed by the peers |
+| `local: 0.7` | `drop` | never offloaded; 30% are dropped anyway |
 
 ## API
 

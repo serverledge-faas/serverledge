@@ -118,8 +118,8 @@ const SCHEDULING_POLICY = "scheduler.policy"
 // where all neighbors won't support the function's runtime architecture
 const SCHEDULING_FALLBACK_LOCAL = "scheduler.fallback.local"
 
-// With the "probabilistic" policy, what to do with a request that should stay on the
-// node but finds no room there, neither in the queue.
+// With the "probabilistic" policy, what to do with a request if the action chosen for
+// it is not possible: no room on the node, neither in the queue, or no node to offload to.
 // Possible values: "cloud" (default: offload it to the remote area, if possible), "drop",
 // "redraw" (choose again among the other actions, with the same proportions)
 const SCHEDULING_PROBABILISTIC_FALLBACK = "scheduler.probabilistic.fallback"

@@ -237,6 +237,56 @@ func TestOverflowIsDropped(t *testing.T) {
 	}
 }
 
+// What each fallback does when the only action with a share is not possible.
+func TestFallbacks(t *testing.T) {
+	cloud := startCloud(t, container.X86)
+	target := registration.GetRemoteOffloadingTarget()
+	t.Cleanup(func() { viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, nil) })
+	local, toCloud, edge := Shares{"f", nil, 1, 0, 0}, Shares{"f", nil, 0, 1, 0}, Shares{"f", nil, 0, 0, 1}
+	const here, there, no = "executed", "cloud", "dropped"
+	for _, c := range []struct {
+		name                        string
+		shares                      Shares
+		full, offloadable, hasCloud bool
+		cloud, drop, redraw         string // with each fallback
+	}{
+		{"local, node full", local, true, true, true, there, no, there},
+		{"local, node full, no cloud", local, true, true, false, no, no, no},
+		{"local, node full, not offloadable", local, true, false, true, no, no, no},
+		{"cloud, there is none", toCloud, false, true, false, no, no, no},
+		{"cloud, not offloadable", toCloud, false, false, true, here, here, no},
+		{"cloud, not offloadable, node full", toCloud, true, false, true, no, no, no},
+		{"edge, no peers", edge, false, true, true, there, no, no},
+		{"edge, no peers, node full", edge, true, true, true, there, no, no},
+		{"edge, no peers, no cloud", edge, false, true, false, no, no, no},
+		{"edge, not offloadable", edge, false, false, true, here, here, no},
+	} {
+		for fallback, want := range map[string]string{"cloud": c.cloud, "drop": c.drop, "redraw": c.redraw} {
+			viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, fallback)
+			memory := 256
+			if c.full {
+				memory = 128
+			}
+			p := setupProbabilistic(t, memory, 0)
+			registration.SetRemoteOffloadingTarget(nil)
+			if c.hasCloud {
+				registration.SetRemoteOffloadingTarget(target)
+			}
+			addPeers(t, cloud, nil, nil)
+			setShares(t, 0, c.shares)
+			f := testFunction("f", 256)
+			f.SupportedArchs = []string{container.X86, container.ARM}
+			r := newTestRequest(f)
+			r.CanDoOffloading = c.offloadable
+			a, ok := decide(p, r)
+			got := map[action]string{DROP: no, EXEC_LOCAL: here, EXEC_REMOTE: r.target}[a]
+			if !ok || got != want {
+				t.Errorf("%s, fallback %s: %s, want %s", c.name, fallback, got, want)
+			}
+		}
+	}
+}
+
 // With the fallback "redraw", what is not possible leaves its share to the
 // others, in proportion.
 func TestRedraw(t *testing.T) {
@@ -310,13 +360,13 @@ func TestRedraw(t *testing.T) {
 	}
 }
 
-// A request sent to the cloud that cannot go there stays on the node, and one
-// that this node cannot run goes to the cloud.
+// A request for a cloud that cannot run it is dropped, one that this node cannot
+// run goes to the cloud, and one that must not be offloaded stays.
 func TestWhereARequestCanGo(t *testing.T) {
 	p := setupProbabilistic(t, 1024, 0)
 	setShares(t, 0, Shares{"f", nil, 0, 1, 0}, Shares{"dropped", nil, 0, 0, 0})
 	local := testFunction("f", 128)
-	if a, _ := decide(p, offloadable(local)); a != EXEC_LOCAL {
+	if a, _ := decide(p, offloadable(local)); a != DROP {
 		t.Errorf("no cloud: action %v", a)
 	}
 	other := container.ARM
@@ -324,7 +374,7 @@ func TestWhereARequestCanGo(t *testing.T) {
 		other = container.X86
 	}
 	startCloud(t, other)
-	if a, _ := decide(p, offloadable(local)); a != EXEC_LOCAL {
+	if a, _ := decide(p, offloadable(local)); a != DROP {
 		t.Errorf("the cloud has another architecture: action %v", a)
 	}
 	foreign := testFunction("unknown", 128)
@@ -387,7 +437,7 @@ func TestChoiceOfThePeer(t *testing.T) {
 	}
 }
 
-// The share for the peers: executed there once, or here if it is not possible.
+// The share for the peers: executed there, once.
 func TestOffloadToAPeer(t *testing.T) {
 	stubExecutor(t, nil, nil)
 	p := setupProbabilistic(t, 1024, 0)
@@ -403,7 +453,9 @@ func TestOffloadToAPeer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	submit(offloadable(f)) // no peers
+	if _, err := SubmitRequest(offloadable(f).Request); err == nil { // no peers, no cloud
+		t.Fatal("not dropped")
+	}
 	addPeers(t, peer, map[string]int64{"a": 1000}, nil)
 	submit(newTestRequest(f)) // not offloadable, as if it came from a peer
 	if n := peer.served.Load(); n != 0 {
@@ -414,7 +466,7 @@ func TestOffloadToAPeer(t *testing.T) {
 		t.Errorf("the peer has served %d requests, the last %+v", n, peer.last.Load())
 	}
 	o, _ := GetObservations(0)
-	for i, want := range []ObservedCompletion{{Outcome: "executed"}, {Outcome: "executed"}, {Outcome: "offloaded", Target: "edge"}} {
+	for i, want := range []ObservedCompletion{{Outcome: "dropped"}, {Outcome: "executed"}, {Outcome: "offloaded", Target: "edge"}} {
 		if c := o.Completions[i]; c.Outcome != want.Outcome || c.Target != want.Target {
 			t.Errorf("request %d: %+v", i, c)
 		}
