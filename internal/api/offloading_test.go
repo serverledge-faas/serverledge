@@ -36,9 +36,12 @@ func TestOffloadingAPI(t *testing.T) {
 	check("GET", shares, "", http.StatusOK, `"shares":[],"ttl":0`)
 	check("PUT", shares, `{"shares": [{"function": "f", "local": 0.25, "cloud": 0.75}]}`, http.StatusOK, `"local":0.25`)
 	check("PUT", shares, `{"shares": [{"function": "f", "local": 2}]}`, http.StatusBadRequest, "function f")
-	check("PUT", shares, `{"shares": [{"function": "f", "class": 1, "local": 1}]}`, http.StatusBadRequest, "class")
+	check("PUT", shares, `{"shares": [{"function": "f", "class": 1, "local": 2}]}`, http.StatusBadRequest, "function f, class 1")
+	check("PUT", shares, `{"shares": [{"function": "f", "priority": 1, "local": 1}]}`, http.StatusBadRequest, "priority")
 	check("PUT", shares, `{`, http.StatusBadRequest, "")
 	check("GET", shares, "", http.StatusOK, `"cloud":0.75`) // the errors changed nothing
+	check("PUT", shares, `{"shares": [{"function": "f", "class": 0, "local": 1}, {"function": "f", "cloud": 1}]}`,
+		http.StatusOK, `"class":0`)
 	check("GET", observations+"?since=3", "", http.StatusOK, `"arrivals":[],"completions":[]`)
 	check("GET", observations+"?since=-1", "", http.StatusBadRequest, "")
 }

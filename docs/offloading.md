@@ -1,7 +1,7 @@
 # Probabilistic offloading
 
 With `scheduler.policy: probabilistic`, a node keeps a share of the requests of
-each function and offloads the others to the remote area (`registry.remote.area`).
+each function (and, if set, QoS class) and offloads the others to the remote area (`registry.remote.area`).
 The node only applies the shares: they are set through its API, usually by an
 external *controller*, which can read the recent arrivals and completions from
 the same API and use any method to choose them.
@@ -43,6 +43,16 @@ Replaces the shares of **all** the functions, at once.
         "ttl": 180
     }
 
+An entry may have a `class`, the `QoSClass` of the invocation (0 if missing). It is
+then for the requests of that class only, and an entry of the same function
+without `class` is for all its other classes:
+
+    {"function": "isprime", "class": 1, "local": 1, "cloud": 0},
+    {"function": "isprime", "local": 0.2, "cloud": 0.8}
+
+The class counts only for this choice: the requests that stay on the node share
+its containers and queue, without priorities.
+
 `local` and `cloud` are at least 0 and their sum is 1 at most; the rest is
 dropped. After `ttl` seconds (default: 180) the shares are no longer valid. If
 anything is wrong the answer is `400` and nothing changes.
@@ -73,6 +83,8 @@ decision on them) and completions. Times are Unix nanoseconds.
   `scheduler.observations.capacity` (default: 65536).
 - A different `epoch` means that the node has restarted: the numbers start again
   from 0.
+- The node keeps them in memory: about 180 bytes per request, 6 MB when the default
+  capacity (some 32000 requests) is full.
 - For an executed request, `acquired - arrival` is the time in the queue,
   `ready - acquired` that of the cold start, `exec_end - exec_start` that of the
   execution. (`InitTime` in the response to the client includes the queue.)

@@ -28,7 +28,7 @@ func SetOffloadingProbabilities(c echo.Context) error {
 	}
 	var update scheduling.SharesUpdate
 	decoder := json.NewDecoder(c.Request().Body)
-	decoder.DisallowUnknownFields() // e.g. shares by QoS class, not supported
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&update); err != nil {
 		return c.String(http.StatusBadRequest, fmt.Sprintf("Could not parse request: %v", err))
 	}

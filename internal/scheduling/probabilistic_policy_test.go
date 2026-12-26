@@ -52,8 +52,8 @@ func decide(p Policy, r *scheduledRequest) (action, bool) {
 
 func TestSharesAreRespected(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 0, Shares{"a", 0.7, 0.3}, Shares{"b", 0.5, 0.2}, Shares{"none", 0, 1}, Shares{"all", 1, 0},
-		Shares{"thirds", 1. / 3, 2. / 3})
+	setShares(t, 0, Shares{"a", nil, 0.7, 0.3}, Shares{"b", nil, 0.5, 0.2}, Shares{"none", nil, 0, 1}, Shares{"all", nil, 1, 0},
+		Shares{"thirds", nil, 1. / 3, 2. / 3})
 	const n = 100_000
 	for name, want := range map[string][3]float64{ // dropped, local, offloaded
 		"a": {0, 0.7, 0.3}, "b": {0.3, 0.5, 0.2}, "none": {0, 0, 1}, "all": {0, 1, 0}, "thirds": {0, 1. / 3, 2. / 3},
@@ -61,7 +61,7 @@ func TestSharesAreRespected(t *testing.T) {
 	} {
 		var got [3]float64
 		for i := 0; i < n; i++ {
-			got[chooseAction(name)] += 1. / n
+			got[chooseAction(name, 0)] += 1. / n
 		}
 		for a := range got {
 			sd := math.Sqrt(want[a] * (1 - want[a]) / n)
@@ -75,14 +75,14 @@ func TestSharesAreRespected(t *testing.T) {
 
 func TestInvalidSharesChangeNothing(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 60, Shares{"f", 0.25, 0.75})
+	setShares(t, 60, Shares{"f", nil, 0.25, 0.75})
 	for name, u := range map[string]SharesUpdate{
-		"negative":    {Shares: []Shares{{"f", -0.1, 1}}},
-		"more than 1": {Shares: []Shares{{"f", 0.6, 0.6}}},
-		"NaN":         {Shares: []Shares{{"f", math.NaN(), 0}}},
-		"no function": {Shares: []Shares{{"", 1, 0}}},
-		"twice":       {Shares: []Shares{{"f", 1, 0}, {"f", 0, 1}}},
-		"one of two":  {Shares: []Shares{{"g", 1, 0}, {"h", 2, 0}}},
+		"negative":    {Shares: []Shares{{"f", nil, -0.1, 1}}},
+		"more than 1": {Shares: []Shares{{"f", nil, 0.6, 0.6}}},
+		"NaN":         {Shares: []Shares{{"f", nil, math.NaN(), 0}}},
+		"no function": {Shares: []Shares{{"", nil, 1, 0}}},
+		"twice":       {Shares: []Shares{{"f", nil, 1, 0}, {"f", nil, 0, 1}}},
+		"one of two":  {Shares: []Shares{{"g", nil, 1, 0}, {"h", nil, 2, 0}}},
 		"ttl":         {TTL: -1},
 		"NaN ttl":     {TTL: math.NaN()},
 		"endless ttl": {TTL: math.Inf(1)},
@@ -92,8 +92,37 @@ func TestInvalidSharesChangeNothing(t *testing.T) {
 		}
 	}
 	u := GetShares()
-	if len(u.Shares) != 1 || u.Shares[0] != (Shares{"f", 0.25, 0.75}) || u.TTL <= 0 || u.TTL > 60 {
+	if len(u.Shares) != 1 || u.Shares[0] != (Shares{"f", nil, 0.25, 0.75}) || u.TTL <= 0 || u.TTL > 60 {
 		t.Errorf("shares are now %+v", u)
+	}
+}
+
+// A class uses its own shares, or else those of the function without a class,
+// or else its requests stay on the node.
+func TestSharesByClass(t *testing.T) {
+	p := setupProbabilistic(t, 1024, 0)
+	startCloud(t, container.X86)
+	zero, two := int64(0), int64(2)
+	setShares(t, 0, Shares{"f", nil, 0, 1}, Shares{"f", &two, 0, 0}, Shares{"g", &zero, 0, 1})
+	for _, c := range []struct {
+		function string
+		class    int64
+		want     action
+	}{{"f", 0, EXEC_REMOTE}, {"f", 1, EXEC_REMOTE}, {"f", 2, DROP}, {"g", 0, EXEC_REMOTE}, {"g", 1, EXEC_LOCAL}} {
+		f := testFunction(c.function, 128)
+		f.SupportedArchs = []string{container.X86, container.ARM}
+		r := offloadable(f)
+		r.Class = c.class
+		if a, ok := decide(p, r); !ok || a != c.want {
+			t.Errorf("%s, class %d: action %v, want %v", c.function, c.class, a, c.want)
+		}
+	}
+	if n := len(GetShares().Shares); n != 3 {
+		t.Errorf("%d shares returned, want 3", n)
+	}
+	other := int64(2)
+	if SetShares(SharesUpdate{Shares: []Shares{{"f", &two, 1, 0}, {"f", &other, 0, 1}}}) == nil {
+		t.Error("two entries for the same class accepted")
 	}
 }
 
@@ -110,17 +139,17 @@ func TestSharesNeedThePolicy(t *testing.T) {
 // Expired shares, and those left out of an update, no longer count.
 func TestSharesExpireAndAreReplaced(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 0.05, Shares{"f", 0, 1})
-	if chooseAction("f") != EXEC_REMOTE {
+	setShares(t, 0.05, Shares{"f", nil, 0, 1})
+	if chooseAction("f", 0) != EXEC_REMOTE {
 		t.Fatal("not offloaded")
 	}
 	time.Sleep(60 * time.Millisecond)
-	if chooseAction("f") != EXEC_LOCAL || len(GetShares().Shares) != 0 {
+	if chooseAction("f", 0) != EXEC_LOCAL || len(GetShares().Shares) != 0 {
 		t.Error("the shares have not expired")
 	}
-	setShares(t, 0, Shares{"f", 0, 1})
-	setShares(t, 0, Shares{"g", 0, 1})
-	if chooseAction("f") != EXEC_LOCAL || chooseAction("g") != EXEC_REMOTE {
+	setShares(t, 0, Shares{"f", nil, 0, 1})
+	setShares(t, 0, Shares{"g", nil, 0, 1})
+	if chooseAction("f", 0) != EXEC_LOCAL || chooseAction("g", 0) != EXEC_REMOTE {
 		t.Error("the update did not replace the shares")
 	}
 }
@@ -153,7 +182,7 @@ func TestOverflowIsOffloaded(t *testing.T) {
 // that this node cannot run goes to the cloud.
 func TestWhereARequestCanGo(t *testing.T) {
 	p := setupProbabilistic(t, 1024, 0)
-	setShares(t, 0, Shares{"f", 0, 1}, Shares{"dropped", 0, 0})
+	setShares(t, 0, Shares{"f", nil, 0, 1}, Shares{"dropped", nil, 0, 0})
 	local := testFunction("f", 128)
 	if a, _ := decide(p, offloadable(local)); a != EXEC_LOCAL {
 		t.Errorf("no cloud: action %v", a)
@@ -217,7 +246,7 @@ func TestProbabilisticUnderLoad(t *testing.T) {
 				return
 			default:
 				x := float64(i%11) / 10
-				_ = SetShares(SharesUpdate{Shares: []Shares{{"f", x, 1 - x}, {"g", 1 - x, x}}})
+				_ = SetShares(SharesUpdate{Shares: []Shares{{"f", nil, x, 1 - x}, {"g", nil, 1 - x, x}}})
 				read()
 				time.Sleep(time.Millisecond)
 			}
