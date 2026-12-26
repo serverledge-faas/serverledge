@@ -179,7 +179,7 @@ func GetAllWithPrefix(prefix string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Second)
 	defer cancel()
 
-	resp, err := cli.Get(ctx, prefix, clientv3.WithPrefix())
+	resp, err := cli.Get(ctx, prefix, clientv3.WithPrefix(), clientv3.WithKeysOnly())
 	if err != nil {
 		return nil, err
 	}
@@ -212,13 +212,23 @@ func GetAllDescriptions() ([]Description, error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Second)
 	defer cancel()
 
-	resp, err := cli.Get(ctx, "/function/", clientv3.WithPrefix())
+	// One function at a time: the values include the code, and all of them
+	// together can exceed the maximum size of a message.
+	keys, err := cli.Get(ctx, "/function/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
 	if err != nil {
 		return nil, err
 	}
 
-	functions := make([]Description, 0, len(resp.Kvs))
-	for _, kv := range resp.Kvs {
+	functions := make([]Description, 0, len(keys.Kvs))
+	for _, key := range keys.Kvs {
+		resp, err := cli.Get(ctx, string(key.Key))
+		if err != nil {
+			return nil, err
+		}
+		if len(resp.Kvs) == 0 {
+			continue // deleted in the meantime
+		}
+		kv := resp.Kvs[0]
 		var d Description
 		if err := json.Unmarshal(kv.Value, &d); err != nil {
 			return nil, fmt.Errorf("could not read %s: %w", kv.Key, err)
