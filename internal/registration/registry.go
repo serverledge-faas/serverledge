@@ -28,6 +28,8 @@ const registryBaseDirectory = "registry"
 const registryLoadBalancerDirectory = "__lb"
 const etcdLeaseTTL = 120
 
+// mutex protects the three variables below. The slice of the nearest neighbors is
+// replaced, never changed.
 var mutex sync.RWMutex
 
 var nearestNeighbors []NodeRegistration
@@ -287,8 +289,6 @@ func globalMonitoring() {
 	}
 
 	mutex.Lock()
-	defer mutex.Unlock()
-
 	neighbors = newNeighbors
 
 	//deletes information about servers that haven't registered anymore
@@ -298,7 +298,9 @@ func globalMonitoring() {
 			delete(neighborInfo, key)
 		}
 	}
+	mutex.Unlock()
 
+	// These wait for the network: without the lock, which requests need too.
 	updateRemoteOffloadingTarget()
 	updateLatencyToOffloadingTarget()
 }
@@ -362,6 +364,9 @@ func updateRemoteOffloadingTarget() {
 
 // computeNearestNeighbors finds servers nearby to the current one
 func computeNearestNeighbors(nNeighbors int) {
+	mutex.Lock()
+	defer mutex.Unlock()
+
 	type dist struct {
 		key      string
 		distance time.Duration
@@ -375,7 +380,7 @@ func computeNearestNeighbors(nNeighbors int) {
 		return
 	}
 
-	var distanceBuf = make([]dist, len(neighborInfo)) //distances from current server
+	var distanceBuf = make([]dist, 0, len(neighborInfo)) //distances from current server
 	for key, s := range neighborInfo {
 		distanceBuf = append(distanceBuf, dist{key, VivaldiClient.DistanceTo(&s.Coordinates)})
 	}
@@ -405,6 +410,9 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 
 		if newInfo == nil {
 			log.Printf("Unreachable neighbor: %s\n", registeredNode.NodeID)
+			mutex.Lock()
+			delete(neighborInfo, registeredNode.Key) // what it said last may be no longer true
+			mutex.Unlock()
 			continue
 		}
 
@@ -424,7 +432,20 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 }
 
 func GetNearestNeighbors() []NodeRegistration {
+	mutex.RLock()
+	defer mutex.RUnlock()
 	return nearestNeighbors
+}
+
+// SetNeighbors is what the monitoring does, with status by key; exported for tests.
+func SetNeighbors(nodes []NodeRegistration, status map[string]*StatusInformation) {
+	mutex.Lock()
+	defer mutex.Unlock()
+	nearestNeighbors, neighborInfo = nodes, status
+	neighbors = make(map[string]NodeRegistration, len(nodes))
+	for _, n := range nodes {
+		neighbors[n.Key] = n
+	}
 }
 
 func GetPeerFromKey(key string) *NodeRegistration {

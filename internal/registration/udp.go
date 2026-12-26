@@ -1,7 +1,6 @@
 package registration
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -11,6 +10,9 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/node"
 )
+
+// statusTimeout is how long to wait for the status of a peer: the answer may be lost.
+const statusTimeout = 2 * time.Second
 
 // UDPStatusServer listen for incoming request from other edge-nodes which want to retrieve the status of this server
 // this listener should be called asynchronously in the main function
@@ -114,19 +116,19 @@ func statusInfoRequest(peer *NodeRegistration) (info *StatusInformation, duratio
 		return nil, 0
 	}
 
-	// receive message from server
-	buffer := make([]byte, 1024)
-	_, _, err = udpConn.ReadFromUDP(buffer)
+	// receive message from server; its size grows with the number of functions
+	buffer := make([]byte, 1<<16)
+	_ = udpConn.SetReadDeadline(sendingTime.Add(statusTimeout))
+	n, _, err := udpConn.ReadFromUDP(buffer)
 	if err != nil {
 		log.Println(err)
 		return nil, 0
 	}
 
 	rtt := time.Now().Sub(sendingTime)
-	buffer = bytes.Trim(buffer, "\x00")
 	//unmarshal result
 	var result StatusInformation
-	err = json.Unmarshal(buffer, &result)
+	err = json.Unmarshal(buffer[:n], &result)
 	if err != nil {
 		fmt.Println("Can not unmarshal JSON")
 		return nil, 0
