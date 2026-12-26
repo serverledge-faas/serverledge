@@ -29,10 +29,11 @@ The fallback is one of:
   request is dropped, unless it is for lack of room on the node: then it is
   offloaded to the remote area, if possible.
 
-The peer is one of the nearest that can run the function and have enough memory,
-drawn with probabilities proportional to the memory that running functions do not
-use. Nodes ask their peers for it every `registry.nearby.interval` seconds. A
-request is offloaded once: the node that receives it executes or drops it.
+The peer is one of the `registry.nearby.count` nearest (default: 2), among those
+that can run the function and have enough memory, drawn with probabilities
+proportional to the memory that running functions do not use. Nodes ask their
+peers for it every `registry.nearby.interval` seconds. A request is offloaded
+once: the node that receives it executes or drops it.
 
 A function without valid shares keeps all its requests, so the fallback applies
 only to those that do not fit. This is the case of a function created after the

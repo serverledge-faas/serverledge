@@ -366,6 +366,7 @@ func updateRemoteOffloadingTarget() {
 func computeNearestNeighbors(nNeighbors int) {
 	mutex.Lock()
 	defer mutex.Unlock()
+	nNeighbors = max(nNeighbors, 0)
 
 	type dist struct {
 		key      string
@@ -428,7 +429,7 @@ func nearbyMonitoring(vivaldiClient *vivaldi.Client) {
 	}
 
 	// Updates neighborInfo with the N closest nodes from serverMap
-	computeNearestNeighbors(2) //todo change this value
+	computeNearestNeighbors(config.GetInt(config.REG_NEARBY_COUNT, 2))
 }
 
 func GetNearestNeighbors() []NodeRegistration {

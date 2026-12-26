@@ -31,6 +31,7 @@ server:
 | `container.expiration`   | Expiration time (in seconds) for idle containers.                                                                                                              | 600                     |
 | `registry.area`          | Geographic area where this node is located.                                                                                                                    | `ROME`                  | 
 | `registry.udp.port`      | UPD port used for peer-to-peer Edge monitoring.                                                                                                                |                         | 
+| `registry.nearby.count` | Number of nodes of the area, the nearest ones, that requests can be offloaded to. | 2 | 
 | `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `edgecloud`, `cloudonly`, `probabilistic` (see [here](./offloading.md)). |                         | 
 | `scheduler.probabilistic.fallback` | What the `probabilistic` policy does with a request if the action chosen for it is not possible (no room on the node, or no node to offload to): `cloud` (offload it to the remote area), `drop`, or `redraw` (choose again among the other actions). | `cloud` | 
 

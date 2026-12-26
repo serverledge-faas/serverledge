@@ -31,15 +31,21 @@ func setupNeighbors(t *testing.T, n int) {
 }
 
 func TestNearestNeighbors(t *testing.T) {
-	for n, want := range map[int][]string{0: {}, 1: {"n0"}, 2: {"n1", "n0"}, 5: {"n4", "n3"}} {
-		setupNeighbors(t, n)
-		computeNearestNeighbors(2)
+	for _, c := range []struct {
+		n, count int
+		want     []string
+	}{
+		{0, 2, []string{}}, {1, 2, []string{"n0"}}, {2, 2, []string{"n1", "n0"}}, {5, 2, []string{"n4", "n3"}},
+		{5, 3, []string{"n4", "n3", "n2"}}, {5, 0, []string{}}, {5, -1, []string{}},
+	} {
+		setupNeighbors(t, c.n)
+		computeNearestNeighbors(c.count)
 		got := []string{}
 		for _, r := range GetNearestNeighbors() {
 			got = append(got, r.Key)
 		}
-		if fmt.Sprint(got) != fmt.Sprint(want) {
-			t.Errorf("%d neighbors: the nearest are %q, want %q", n, got, want)
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%d neighbors: the nearest %d are %q, want %q", c.n, c.count, got, c.want)
 		}
 	}
 }
