@@ -79,7 +79,7 @@ error if a function with the same name already exists.
 > | name      |  required   | type               | description                                                           |
 > |-----------|-------------|-------------------------|------------|
 > | `Params`          | yes | dict    | Key-value specification of invocation parameters  |
-> | `CanDoOffloading` |     | bool    | Whether the request can be offloaded (default: true)  |
+> | `CanDoOffloading` |     | bool    | Whether the request can be offloaded (default: false; `serverledge-cli invoke` sets it to true)  |
 > | `Async`           |     | bool    | Whether the invocation is asynchronous (default: false)  |
 > | `QoSClass`        |     | int     | ID of the QoS class for the request     |
 > | `QoSMaxRespT`     |     | float   | Desired max response time  |
