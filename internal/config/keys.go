@@ -111,7 +111,7 @@ const METRICS_DUMP_JSON_FILE = "metrics.dump.json.file"
 const METRICS_LOAD_JSON_FILE = "metrics.load.json.file"
 
 // Scheduling policy to use
-// Possible values: "qosaware", "default", "cloudonly"
+// Possible values: "default", "edgeonly", "edgecloud", "cloudonly", "probabilistic"
 const SCHEDULING_POLICY = "scheduler.policy"
 
 // If "edgeonly" policy is set, tries to execute the offloadable functions locally in the case
@@ -120,6 +120,10 @@ const SCHEDULING_FALLBACK_LOCAL = "scheduler.fallback.local"
 
 // Capacity of the queue (possibly) used by the scheduler
 const SCHEDULER_QUEUE_CAPACITY = "scheduler.queue.capacity"
+
+// Number of recent events (arrivals and completions of requests) that an external
+// controller can read through the API, with the "probabilistic" policy (default: 65536; 0: none)
+const SCHEDULER_OBSERVATIONS = "scheduler.observations.capacity"
 
 // Enables tracing
 const TRACING_ENABLED = "tracing.enabled"

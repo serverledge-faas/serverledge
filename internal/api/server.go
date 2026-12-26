@@ -34,6 +34,9 @@ func StartAPIServer(e *echo.Echo) {
 	e.GET("/poll/:reqId", PollAsyncResult)
 	e.GET("/status", GetServerStatus)
 	e.POST("/prewarm", PrewarmFunction)
+	e.GET("/offloading/probabilities", GetOffloadingProbabilities)
+	e.PUT("/offloading/probabilities", SetOffloadingProbabilities)
+	e.GET("/offloading/observations", GetOffloadingObservations)
 
 	if config.GetBool(config.METRICS_ENABLED, false) {
 		e.GET("/metrics", func(c echo.Context) error {
@@ -123,6 +126,8 @@ func CreateSchedulingPolicy() scheduling.Policy {
 		return &scheduling.CloudEdgePolicy{}
 	} else if policyConf == "edgeonly" {
 		return &scheduling.EdgePolicy{}
+	} else if policyConf == "probabilistic" {
+		return &scheduling.ProbabilisticPolicy{}
 	} else { // default, localonly
 		return &scheduling.DefaultLocalPolicy{}
 	}

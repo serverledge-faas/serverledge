@@ -1,0 +1,91 @@
+# Probabilistic offloading
+
+With `scheduler.policy: probabilistic`, a node keeps a share of the requests of
+each function and offloads the others to the remote area (`registry.remote.area`).
+The node only applies the shares: they are set through its API, usually by an
+external *controller*, which can read the recent arrivals and completions from
+the same API and use any method to choose them.
+
+For each request that can be offloaded (`CanDoOffloading: true` in the
+invocation; it is `false` if missing):
+
+1. its function's shares decide, at random, whether it stays on the node, is
+   offloaded or is dropped;
+2. if it stays, it is served as by the `default` policy: a warm container, a new
+   one, or a place in the queue (`scheduler.queue.capacity`);
+3. if there is no room for it on the node, it is offloaded.
+
+A function without valid shares keeps all its requests, so only what does not
+fit is offloaded. This is the case of a function created after the last update,
+of all the functions before the first one, and of all of them when the shares
+expire because the controller has stopped. Requests that cannot be offloaded, or
+for which the remote area has no suitable node, stay on the node.
+
+Some special cases: `local: 1` offloads only when the node is full; `local: 0,
+cloud: 1` offloads everything; `local: 0.7, cloud: 0` accepts 70% of the requests
+and drops the others.
+
+## API
+
+These calls change how the node behaves and, as the rest of the API, are not
+authenticated: the API must be reachable only from trusted networks. With another
+policy they return `404`.
+
+### `PUT /offloading/probabilities`
+
+Replaces the shares of **all** the functions, at once.
+
+    {
+        "shares": [
+            {"function": "isprime", "local": 0.7, "cloud": 0.3},
+            {"function": "hello", "local": 1, "cloud": 0}
+        ],
+        "ttl": 180
+    }
+
+`local` and `cloud` are at least 0 and their sum is 1 at most; the rest is
+dropped. After `ttl` seconds (default: 180) the shares are no longer valid. If
+anything is wrong the answer is `400` and nothing changes.
+
+### `GET /offloading/probabilities`
+
+Returns the shares in use, in the same format; `ttl` is the time left.
+
+### `GET /offloading/observations?since=N`
+
+Returns the last events of the node, numbered in order: arrivals (before any
+decision on them) and completions. Times are Unix nanoseconds.
+
+    {
+        "epoch": 1766750000000000000, "now": 1766750060000000000,
+        "since": 120, "next": 123,
+        "arrivals": [{"function": "isprime", "class": 0, "time": 1766750059000000000}],
+        "completions": [
+            {"function": "isprime", "class": 0, "outcome": "executed", "warm": true,
+             "arrival": …, "acquired": …, "ready": …, "exec_start": …, "exec_end": …},
+            {"function": "isprime", "class": 0, "outcome": "offloaded", "arrival": …,
+             "duration": 0.12, "init_time": 0.01, "latency": 0.05}
+        ]
+    }
+
+- To read everything once, pass the last `next` as `since`. If the answer has a
+  higher `since`, the events between were overwritten: the node keeps the last
+  `scheduler.observations.capacity` (default: 65536).
+- A different `epoch` means that the node has restarted: the numbers start again
+  from 0.
+- For an executed request, `acquired - arrival` is the time in the queue,
+  `ready - acquired` that of the cold start, `exec_end - exec_start` that of the
+  execution. (`InitTime` in the response to the client includes the queue.)
+- For an offloaded request, `duration` and `init_time` (seconds) come from the
+  remote node, and `latency` is the rest of the time spent. They are missing for
+  asynchronous requests. `failed` is true for those without a result.
+
+### `GET /function?details=true`
+
+Returns name, runtime, memory, CPU demand, maximum concurrency, architectures and
+version of all the functions, instead of their names only.
+
+## Example
+
+`examples/offloading_controller.py` is a small controller: it offloads the same
+share of every function when the arrivals need more CPU than a target.

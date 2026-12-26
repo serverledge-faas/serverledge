@@ -101,15 +101,18 @@ func newScheduledRequest(r *function.Request) *scheduledRequest {
 		Request:         r,
 		ExecutionReport: &function.ExecutionReport{},
 		decisionChannel: make(chan schedDecision, 1)}
-	if instrument.Enabled() {
+	if instrument.Enabled() || observing.Load() != nil {
 		sr.Timing = &instrument.RequestTiming{Arrival: instrument.Stamp(r.Arrival)}
 	}
 	return sr
 }
 
-// requestDone records in the event log how a request ended.
+// requestDone records how a request ended, in the observations and in the
+// event log.
 func requestDone(r *scheduledRequest, outcome string, err error) {
+	observeCompletion(r, outcome, err)
 	if !instrument.Enabled() {
+		r.Timing = nil // it was only for the observations: not in the report
 		return
 	}
 	ev := instrument.RequestEvent{T: "request", Ts: instrument.Now(), Request: r.Id(), Function: r.Fun.Name,
@@ -137,6 +140,7 @@ func outcomeOf(d schedDecision, err error) string {
 // SubmitRequest submits a newly arrived request for scheduling and execution
 func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
 	schedRequest := newScheduledRequest(r)
+	observeArrival(schedRequest)
 	requests <- schedRequest
 
 	if telemetry.DefaultTracer != nil {
@@ -174,6 +178,7 @@ func SubmitRequest(r *function.Request) (*function.ExecutionReport, error) {
 // SubmitAsyncRequest submits a newly arrived async request for scheduling and execution
 func SubmitAsyncRequest(r *function.Request) {
 	schedRequest := newScheduledRequest(r)
+	observeArrival(schedRequest)
 	requests <- schedRequest // send async request
 
 	// wait on channel for scheduling action
@@ -184,17 +189,22 @@ func SubmitAsyncRequest(r *function.Request) {
 	}
 
 	var err error
-	defer func() { requestDone(schedRequest, outcomeOf(schedDecision, err), err) }()
 	if schedDecision.action == DROP {
-		publishAsyncResponse(r.Id(), function.Response{Success: false})
+		err = node.OutOfResourcesErr
 	} else if schedDecision.action == EXEC_REMOTE {
 		//log.Printf("Offloading request\n")
 		err = OffloadAsync(r, schedDecision.remoteHost)
+	} else {
+		err = Execute(schedDecision.cont, schedRequest, schedDecision.useWarm)
+	}
+	requestDone(schedRequest, outcomeOf(schedDecision, err), err)
+	if schedDecision.action == DROP {
+		publishAsyncResponse(r.Id(), function.Response{Success: false})
+	} else if schedDecision.action == EXEC_REMOTE {
 		if err != nil {
 			publishAsyncResponse(r.Id(), function.Response{Success: false})
 		}
 	} else {
-		err = Execute(schedDecision.cont, schedRequest, schedDecision.useWarm)
 		if err != nil {
 			publishAsyncResponse(r.Id(), function.Response{Success: false})
 			return
@@ -221,15 +231,22 @@ func handleOffload(r *scheduledRequest, serverHost string) {
 	}
 }
 
-func handleCloudOffload(r *scheduledRequest) {
-	offloadingTarget := registration.GetRemoteOffloadingTarget()
-	if offloadingTarget == nil {
-		log.Printf("No remote offloading target available; dropping request")
-		r.decisionChannel <- schedDecision{action: DROP}
-		// TODO check if this is a correct assumption to make
-	} else if offloadingTarget.IsLoadBalancer || r.Fun.SupportsArch(offloadingTarget.Arch) {
-		handleOffload(r, offloadingTarget.APIUrl())
-	} else {
-		dropRequest(r)
+// cloudTargetFor returns the node (or load balancer) of the remote area that
+// requests of f can be offloaded to, or nil.
+func cloudTargetFor(f *function.Function) *registration.NodeRegistration {
+	target := registration.GetRemoteOffloadingTarget()
+	if target == nil || !(target.IsLoadBalancer || f.SupportsArch(target.Arch)) {
+		return nil
 	}
+	return target
+}
+
+func handleCloudOffload(r *scheduledRequest) {
+	target := cloudTargetFor(r.Fun)
+	if target == nil {
+		log.Printf("No remote offloading target available for %s; dropping request", r.Fun)
+		dropRequest(r)
+		return
+	}
+	handleOffload(r, target.APIUrl())
 }

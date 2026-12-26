@@ -110,14 +110,19 @@ func (p *DefaultLocalPolicy) dispatchQueued() {
 
 // OnArrival for default policy is executed every time a function is invoked, before invoking the function
 func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
+	if !p.serveLocally(r) {
+		dropRequest(r) // in this policy there is no offloading
+	}
+}
+
+// serveLocally executes r on this node, now or later (from the queue). It
+// returns false, without any decision on r, if this is not possible: there is
+// no room, neither in the queue, or the node cannot run the function.
+func (p *DefaultLocalPolicy) serveLocally(r *scheduledRequest) bool {
 
 	if !r.Fun.SupportsArch(node.LocalNode.Arch) {
-		log.Printf("Dropping: %s supports %v, we are on %v", r.Fun.Name, r.Fun.SupportedArchs, node.LocalNode.Arch)
-		// If the current node architecture is not supported by the function's runtime, we can only drop it, since in
-		// this policy there is no offloading.
-		dropRequest(r)
-		return
-
+		log.Printf("%s supports %v, we are on %v", r.Fun.Name, r.Fun.SupportedArchs, node.LocalNode.Arch)
+		return false
 	}
 
 	h := instrument.Lock(p, "policy", "arrival")
@@ -129,7 +134,7 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 			t.Ready = t.Acquired
 		}
 		execLocally(r, cont, true)
-		return
+		return true
 	}
 
 	if errors.Is(err, node.NoWarmFoundErr) {
@@ -142,14 +147,13 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 				t.Evicted = evicted
 			}
 			p.coldStart(r)
-			return
+			return true
 		}
 	} else if !errors.Is(err, node.OutOfResourcesErr) {
 		// other error
 		h.Unlock()
 		log.Printf("%v", err)
-		dropRequest(r)
-		return
+		return false
 	}
 
 	log.Printf("No enough resources to execute %s. Available res: %s\n", r.Fun, &node.LocalResources)
@@ -161,10 +165,10 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 		}
 		log.Printf("[%s] Added to queue (length=%d)\n", r, p.queue.len())
 		h.Unlock()
-		return
+		return true
 	}
 	h.Unlock()
-	dropRequest(r)
+	return false
 }
 
 // coldStart creates a container for r, whose resources have already been

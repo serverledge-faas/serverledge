@@ -31,7 +31,7 @@ server:
 | `container.expiration`   | Expiration time (in seconds) for idle containers.                                                                                                              | 600                     |
 | `registry.area`          | Geographic area where this node is located.                                                                                                                    | `ROME`                  | 
 | `registry.udp.port`      | UPD port used for peer-to-peer Edge monitoring.                                                                                                                |                         | 
-| `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `cloudonly`.                                                                    |                         | 
+| `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `edgecloud`, `cloudonly`, `probabilistic` (see [here](./offloading.md)). |                         | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 
