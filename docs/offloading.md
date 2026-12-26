@@ -14,7 +14,8 @@ invocation; it is `false` if missing):
    offloaded to the remote area or to a peer, or is dropped;
 2. if it stays, it is served as by the `default` policy: a warm container, a new
    one, or a place in the queue (`scheduler.queue.capacity`);
-3. if there is no room for it on the node, it is offloaded to the remote area.
+3. if there is no room for it on the node, it is offloaded to the remote area, or
+   dropped if `scheduler.probabilistic.fallback` is `drop` (default: `cloud`).
 
 The peer is one of the nearest that can run the function and have enough memory,
 drawn with probabilities proportional to the memory that running functions do not
@@ -22,14 +23,15 @@ use. Nodes ask their peers for it every `registry.nearby.interval` seconds. A
 request is offloaded once: the node that receives it executes or drops it.
 
 A function without valid shares keeps all its requests, so only what does not
-fit is offloaded. This is the case of a function created after the last update,
-of all the functions before the first one, and of all of them when the shares
-expire because the controller has stopped. Requests that cannot be offloaded, or
-for which there is no suitable node, stay on the node.
+fit is offloaded (or dropped, with that fallback). This is the case of a
+function created after the last update, of all the functions before the first
+one, and of all of them when the shares expire because the controller has
+stopped. Requests that cannot be offloaded, or for which there is no suitable
+node, stay on the node.
 
-Some special cases: `local: 1` offloads only when the node is full; `local: 0,
-cloud: 1` offloads everything; `local: 0.7, cloud: 0` accepts 70% of the requests
-and drops the others.
+Some special cases, with the default fallback: `local: 1` offloads only when the
+node is full; `local: 0, cloud: 1` offloads everything; `local: 0.7, cloud: 0`
+accepts 70% of the requests and drops the others.
 
 ## API
 

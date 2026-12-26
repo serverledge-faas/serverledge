@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
+	"github.com/spf13/viper"
 )
 
 // setupProbabilistic is setupPolicy for the probabilistic policy.
@@ -181,6 +183,33 @@ func TestOverflowIsOffloaded(t *testing.T) {
 	registration.SetRemoteOffloadingTarget(nil)
 	if a, ok := decide(p, offloadable(f)); !ok || a != DROP {
 		t.Errorf("queue full, no cloud: %v %v, want dropped", a, ok)
+	}
+}
+
+// With the fallback "drop", the cloud gets its share only.
+func TestOverflowIsDropped(t *testing.T) {
+	viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, "drop")
+	t.Cleanup(func() { viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, nil) })
+	p := setupProbabilistic(t, 256, 1)
+	startCloud(t, container.X86)
+	setShares(t, 0, Shares{"f", nil, 1, 0, 0}, Shares{"g", nil, 0, 1, 0})
+	f, g := testFunction("f", 256), testFunction("g", 256)
+	g.SupportedArchs = []string{container.X86, container.ARM}
+	f.SupportedArchs = g.SupportedArchs
+	if a, ok := decide(p, offloadable(f)); !ok || a != EXEC_LOCAL {
+		t.Fatalf("first request: %v %v", a, ok)
+	}
+	if a, ok := decide(p, offloadable(f)); ok {
+		t.Fatalf("second request: action %v, want queued", a)
+	}
+	if a, ok := decide(p, offloadable(f)); !ok || a != DROP {
+		t.Errorf("queue full: %v %v, want dropped", a, ok)
+	}
+	if a, ok := decide(p, offloadable(g)); !ok || a != EXEC_REMOTE {
+		t.Errorf("share of the cloud: %v %v, want offloaded", a, ok)
+	}
+	if p.setFallback("clod") == nil || !p.dropOverflow {
+		t.Error("an invalid fallback was accepted")
 	}
 }
 

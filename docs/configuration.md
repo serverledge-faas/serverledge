@@ -32,6 +32,7 @@ server:
 | `registry.area`          | Geographic area where this node is located.                                                                                                                    | `ROME`                  | 
 | `registry.udp.port`      | UPD port used for peer-to-peer Edge monitoring.                                                                                                                |                         | 
 | `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `edgecloud`, `cloudonly`, `probabilistic` (see [here](./offloading.md)). |                         | 
+| `scheduler.probabilistic.fallback` | What the `probabilistic` policy does with a request that should stay on the node, but finds no room there: `cloud` (offload it to the remote area) or `drop`. | `cloud` | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 

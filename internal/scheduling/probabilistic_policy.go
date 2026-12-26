@@ -17,17 +17,19 @@ import (
 // function, and possibly of its QoS class, set through the API (see SetShares),
 // e.g. by a controller that computes them periodically. The requests that stay are served as by
 // DefaultLocalPolicy, with its queue; those that find no room are offloaded to
-// the remote area, if they can be.
+// the remote area, if they can be, or dropped, as configured
+// (config.SCHEDULING_PROBABILISTIC_FALLBACK).
 //
 // The class counts only for this choice: the node serves the requests that stay
 // in the same way, whatever their class.
 //
 // A function without valid shares keeps all its requests: without a
-// controller, only what does not fit on the node is offloaded. A request that
-// cannot be offloaded, or for which there is no node to offload to, stays on the
-// node. So does one that a peer has offloaded here, unless it is dropped.
+// controller, only the fallback applies. A request that cannot be offloaded, or for
+// which there is no node to offload to, stays on the node. So does one that a peer
+// has offloaded here, unless it is dropped.
 type ProbabilisticPolicy struct {
 	DefaultLocalPolicy
+	dropOverflow bool // the fallback is to drop, not to offload
 }
 
 // Shares of the requests of a function: those that stay on the node and those
@@ -90,8 +92,28 @@ var currentShares atomic.Pointer[shareTable]
 
 func (p *ProbabilisticPolicy) Init() {
 	p.DefaultLocalPolicy.Init()
+	fallback := config.GetString(config.SCHEDULING_PROBABILISTIC_FALLBACK, fallbackCloud)
+	if err := p.setFallback(fallback); err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Requests that find no room on the node: %s\n", fallback)
 	EnableObservations(config.GetInt(config.SCHEDULER_OBSERVATIONS, defaultObservations))
 	currentShares.Store(&shareTable{})
+}
+
+// Values of config.SCHEDULING_PROBABILISTIC_FALLBACK.
+const (
+	fallbackCloud = "cloud"
+	fallbackDrop  = "drop"
+)
+
+func (p *ProbabilisticPolicy) setFallback(fallback string) error {
+	if fallback != fallbackCloud && fallback != fallbackDrop {
+		return fmt.Errorf("invalid %s: %q (it must be %q or %q)", config.SCHEDULING_PROBABILISTIC_FALLBACK,
+			fallback, fallbackCloud, fallbackDrop)
+	}
+	p.dropOverflow = fallback == fallbackDrop
+	return nil
 }
 
 // SharesEnabled tells whether the policy that uses the shares is active.
@@ -209,10 +231,10 @@ func (p *ProbabilisticPolicy) OnArrival(r *scheduledRequest) {
 	if p.serveLocally(r) {
 		return
 	}
-	if toCloud {
+	if toCloud && !p.dropOverflow {
 		handleCloudOffload(r)
 	} else {
-		log.Printf("Dropping %s: no room on the node, and it cannot be offloaded", r)
+		log.Printf("Dropping %s: no room on the node", r)
 		dropRequest(r)
 	}
 }
