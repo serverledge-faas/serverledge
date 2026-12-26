@@ -41,7 +41,15 @@ var workflowInvocationRequestPool = sync.Pool{
 }
 
 // GetFunctions handles a request to list the function available in the system.
+// With the query parameter details=true, the resources of each function too.
 func GetFunctions(c echo.Context) error {
+	if c.QueryParam("details") == "true" {
+		functions, err := function.GetAllDescriptions()
+		if err != nil {
+			return c.String(http.StatusServiceUnavailable, "")
+		}
+		return c.JSON(http.StatusOK, functions)
+	}
 	list, err := function.GetAll()
 	if err != nil {
 		return c.String(http.StatusServiceUnavailable, "")

@@ -191,3 +191,39 @@ func GetAllWithPrefix(prefix string) ([]string, error) {
 
 	return functions, ctx.Err()
 }
+
+// Description is what a client may need to know of a function, without its code.
+type Description struct {
+	Name           string
+	Runtime        string
+	MemoryMB       int64
+	CPUDemand      float64
+	MaxConcurrency int16
+	SupportedArchs []string
+	Version        int64
+}
+
+// GetAllDescriptions retrieves all the functions from Etcd.
+func GetAllDescriptions() ([]Description, error) {
+	cli, err := utils.GetEtcdClient()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Second)
+	defer cancel()
+
+	resp, err := cli.Get(ctx, "/function/", clientv3.WithPrefix())
+	if err != nil {
+		return nil, err
+	}
+
+	functions := make([]Description, 0, len(resp.Kvs))
+	for _, kv := range resp.Kvs {
+		var d Description
+		if err := json.Unmarshal(kv.Value, &d); err != nil {
+			return nil, fmt.Errorf("could not read %s: %w", kv.Key, err)
+		}
+		functions = append(functions, d)
+	}
+	return functions, nil
+}
