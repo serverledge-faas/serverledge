@@ -12,24 +12,26 @@ import (
 )
 
 // ProbabilisticPolicy decides at random, for every request, whether it stays
-// on the node or is offloaded to the remote area, with the shares of its
+// on the node or is offloaded, to the remote area or to a peer in the area of
+// the node (see edgeTargetFor), with the shares of its
 // function, and possibly of its QoS class, set through the API (see SetShares),
 // e.g. by a controller that computes them periodically. The requests that stay are served as by
-// DefaultLocalPolicy, with its queue; those that find no room are offloaded,
-// if they can be.
+// DefaultLocalPolicy, with its queue; those that find no room are offloaded to
+// the remote area, if they can be.
 //
 // The class counts only for this choice: the node serves the requests that stay
 // in the same way, whatever their class.
 //
 // A function without valid shares keeps all its requests: without a
 // controller, only what does not fit on the node is offloaded. A request that
-// cannot be offloaded, or for which there is no remote node, stays on the node.
+// cannot be offloaded, or for which there is no node to offload to, stays on the
+// node. So does one that a peer has offloaded here, unless it is dropped.
 type ProbabilisticPolicy struct {
 	DefaultLocalPolicy
 }
 
 // Shares of the requests of a function: those that stay on the node and those
-// offloaded to the remote area. The others, if any, are dropped.
+// offloaded to the remote area and to the peers. The others, if any, are dropped.
 type Shares struct {
 	Function string `json:"function"`
 	// Class is the QoS class they are for; nil: all those of the function
@@ -37,6 +39,7 @@ type Shares struct {
 	Class *int64  `json:"class,omitempty"`
 	Local float64 `json:"local"`
 	Cloud float64 `json:"cloud"`
+	Edge  float64 `json:"edge"`
 }
 
 // SharesUpdate replaces the shares of all the functions.
@@ -48,6 +51,9 @@ type SharesUpdate struct {
 
 // DefaultSharesTTL is in seconds.
 const DefaultSharesTTL = 180
+
+// rounding is the error allowed on a sum of shares that should be 1.
+const rounding = 1e-6
 
 // defaultObservations is the capacity of the observations with this policy.
 const defaultObservations = 1 << 16
@@ -116,9 +122,9 @@ func SetShares(u SharesUpdate) error {
 		if _, ok := table.shares[key]; ok {
 			return fmt.Errorf("%s: more than one entry", key)
 		}
-		if !(s.Local >= 0 && s.Cloud >= 0 && s.Local+s.Cloud <= 1+1e-6) {
-			return fmt.Errorf("%s: local (%v) and cloud (%v) must be at least 0, and 1 at most together",
-				key, s.Local, s.Cloud)
+		if !(s.Local >= 0 && s.Cloud >= 0 && s.Edge >= 0 && s.Local+s.Cloud+s.Edge <= 1+rounding) {
+			return fmt.Errorf("%s: local (%v), cloud (%v) and edge (%v) must be at least 0, and 1 at most together",
+				key, s.Local, s.Cloud, s.Edge)
 		}
 		table.shares[key] = s
 	}
@@ -141,43 +147,72 @@ func GetShares() SharesUpdate {
 	return u
 }
 
-// chooseAction draws what to do with a request of a function and QoS class.
-func chooseAction(function string, class int64) action {
+// choice is what the shares decide for a request.
+type choice int
+
+const (
+	chooseDrop choice = iota
+	chooseLocal
+	chooseCloud
+	chooseEdge
+)
+
+// choose draws what to do with a request of a function and QoS class.
+func choose(function string, class int64) choice {
 	t := currentShares.Load()
 	if t == nil || !time.Now().Before(t.expires) {
-		return EXEC_LOCAL
+		return chooseLocal
 	}
 	s, ok := t.shares[functionClass{function: function, class: class}]
 	if !ok {
 		s, ok = t.shares[functionClass{function: function, others: true}]
 	}
 	if !ok {
-		return EXEC_LOCAL
+		return chooseLocal
 	}
-	x := rand.Float64()
+	x, total := rand.Float64(), s.Local+s.Cloud+s.Edge
+	if total >= 1-rounding { // nothing is dropped: x must be below total
+		x = min(x*total, math.Nextafter(total, 0))
+	}
 	switch {
 	case x < s.Local:
-		return EXEC_LOCAL
-	case x < s.Local+s.Cloud || s.Local+s.Cloud >= 1-1e-6: // the sum may be 1 but for the rounding
-		return EXEC_REMOTE
+		return chooseLocal
+	case x < s.Local+s.Cloud:
+		return chooseCloud
+	case x < total:
+		return chooseEdge
 	default:
-		return DROP
+		return chooseDrop
 	}
 }
 
 func (p *ProbabilisticPolicy) OnArrival(r *scheduledRequest) {
-	canOffload := r.CanDoOffloading && cloudTargetFor(r.Fun) != nil
-	a := chooseAction(r.Fun.Name, r.Class)
-	if a == DROP {
+	toCloud := r.CanDoOffloading && cloudTargetFor(r.Fun) != nil
+	switch choose(r.Fun.Name, r.Class) {
+	case chooseDrop:
 		dropRequest(r)
 		return
-	}
-	if (a == EXEC_REMOTE && canOffload) || !p.serveLocally(r) {
-		if canOffload {
+	case chooseCloud:
+		if toCloud {
 			handleCloudOffload(r)
-		} else {
-			log.Printf("Dropping %s: no room on the node, and it cannot be offloaded", r)
-			dropRequest(r)
+			return
 		}
+	case chooseEdge:
+		if r.CanDoOffloading {
+			if peer := edgeTargetFor(r.Fun); peer != nil {
+				r.target = targetEdge
+				handleOffload(r, peer.APIUrl())
+				return
+			}
+		}
+	}
+	if p.serveLocally(r) {
+		return
+	}
+	if toCloud {
+		handleCloudOffload(r)
+	} else {
+		log.Printf("Dropping %s: no room on the node, and it cannot be offloaded", r)
+		dropRequest(r)
 	}
 }

@@ -2,13 +2,16 @@ package scheduling
 
 import (
 	"math"
+	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
+	"github.com/serverledge-faas/serverledge/internal/node"
 	"github.com/serverledge-faas/serverledge/internal/registration"
 )
 
@@ -52,16 +55,17 @@ func decide(p Policy, r *scheduledRequest) (action, bool) {
 
 func TestSharesAreRespected(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 0, Shares{"a", nil, 0.7, 0.3}, Shares{"b", nil, 0.5, 0.2}, Shares{"none", nil, 0, 1}, Shares{"all", nil, 1, 0},
-		Shares{"thirds", nil, 1. / 3, 2. / 3})
+	setShares(t, 0, Shares{"a", nil, 0.7, 0.3, 0}, Shares{"b", nil, 0.5, 0.2, 0}, Shares{"none", nil, 0, 1, 0},
+		Shares{"all", nil, 1, 0, 0}, Shares{"thirds", nil, 1. / 3, 1. / 3, 1. / 3}, Shares{"edge", nil, 0, 0, 1},
+		Shares{"four", nil, 0.1, 0.2, 0.3})
 	const n = 100_000
-	for name, want := range map[string][3]float64{ // dropped, local, offloaded
-		"a": {0, 0.7, 0.3}, "b": {0.3, 0.5, 0.2}, "none": {0, 0, 1}, "all": {0, 1, 0}, "thirds": {0, 1. / 3, 2. / 3},
-		"unknown": {0, 1, 0},
+	for name, want := range map[string][4]float64{ // dropped, local, cloud, edge
+		"a": {0, 0.7, 0.3, 0}, "b": {0.3, 0.5, 0.2, 0}, "none": {0, 0, 1, 0}, "all": {0, 1, 0, 0},
+		"thirds": {0, 1. / 3, 1. / 3, 1. / 3}, "edge": {0, 0, 0, 1}, "four": {0.4, 0.1, 0.2, 0.3}, "unknown": {0, 1, 0, 0},
 	} {
-		var got [3]float64
+		var got [4]float64
 		for i := 0; i < n; i++ {
-			got[chooseAction(name, 0)] += 1. / n
+			got[choose(name, 0)] += 1. / n
 		}
 		for a := range got {
 			sd := math.Sqrt(want[a] * (1 - want[a]) / n)
@@ -75,14 +79,16 @@ func TestSharesAreRespected(t *testing.T) {
 
 func TestInvalidSharesChangeNothing(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 60, Shares{"f", nil, 0.25, 0.75})
+	setShares(t, 60, Shares{"f", nil, 0.25, 0.75, 0})
 	for name, u := range map[string]SharesUpdate{
-		"negative":    {Shares: []Shares{{"f", nil, -0.1, 1}}},
-		"more than 1": {Shares: []Shares{{"f", nil, 0.6, 0.6}}},
-		"NaN":         {Shares: []Shares{{"f", nil, math.NaN(), 0}}},
-		"no function": {Shares: []Shares{{"", nil, 1, 0}}},
-		"twice":       {Shares: []Shares{{"f", nil, 1, 0}, {"f", nil, 0, 1}}},
-		"one of two":  {Shares: []Shares{{"g", nil, 1, 0}, {"h", nil, 2, 0}}},
+		"negative":    {Shares: []Shares{{"f", nil, -0.1, 1, 0}}},
+		"more than 1": {Shares: []Shares{{"f", nil, 0.6, 0.6, 0}}},
+		"with edge":   {Shares: []Shares{{"f", nil, 0.5, 0.3, 0.3}}},
+		"edge < 0":    {Shares: []Shares{{"f", nil, 0.5, 0.3, -0.1}}},
+		"NaN":         {Shares: []Shares{{"f", nil, math.NaN(), 0, 0}}},
+		"no function": {Shares: []Shares{{"", nil, 1, 0, 0}}},
+		"twice":       {Shares: []Shares{{"f", nil, 1, 0, 0}, {"f", nil, 0, 1, 0}}},
+		"one of two":  {Shares: []Shares{{"g", nil, 1, 0, 0}, {"h", nil, 2, 0, 0}}},
 		"ttl":         {TTL: -1},
 		"NaN ttl":     {TTL: math.NaN()},
 		"endless ttl": {TTL: math.Inf(1)},
@@ -92,7 +98,7 @@ func TestInvalidSharesChangeNothing(t *testing.T) {
 		}
 	}
 	u := GetShares()
-	if len(u.Shares) != 1 || u.Shares[0] != (Shares{"f", nil, 0.25, 0.75}) || u.TTL <= 0 || u.TTL > 60 {
+	if len(u.Shares) != 1 || u.Shares[0] != (Shares{"f", nil, 0.25, 0.75, 0}) || u.TTL <= 0 || u.TTL > 60 {
 		t.Errorf("shares are now %+v", u)
 	}
 }
@@ -103,7 +109,7 @@ func TestSharesByClass(t *testing.T) {
 	p := setupProbabilistic(t, 1024, 0)
 	startCloud(t, container.X86)
 	zero, two := int64(0), int64(2)
-	setShares(t, 0, Shares{"f", nil, 0, 1}, Shares{"f", &two, 0, 0}, Shares{"g", &zero, 0, 1})
+	setShares(t, 0, Shares{"f", nil, 0, 1, 0}, Shares{"f", &two, 0, 0, 0}, Shares{"g", &zero, 0, 1, 0})
 	for _, c := range []struct {
 		function string
 		class    int64
@@ -121,7 +127,7 @@ func TestSharesByClass(t *testing.T) {
 		t.Errorf("%d shares returned, want 3", n)
 	}
 	other := int64(2)
-	if SetShares(SharesUpdate{Shares: []Shares{{"f", &two, 1, 0}, {"f", &other, 0, 1}}}) == nil {
+	if SetShares(SharesUpdate{Shares: []Shares{{"f", &two, 1, 0, 0}, {"f", &other, 0, 1, 0}}}) == nil {
 		t.Error("two entries for the same class accepted")
 	}
 }
@@ -139,17 +145,17 @@ func TestSharesNeedThePolicy(t *testing.T) {
 // Expired shares, and those left out of an update, no longer count.
 func TestSharesExpireAndAreReplaced(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
-	setShares(t, 0.05, Shares{"f", nil, 0, 1})
-	if chooseAction("f", 0) != EXEC_REMOTE {
+	setShares(t, 0.05, Shares{"f", nil, 0, 1, 0})
+	if choose("f", 0) != chooseCloud {
 		t.Fatal("not offloaded")
 	}
 	time.Sleep(60 * time.Millisecond)
-	if chooseAction("f", 0) != EXEC_LOCAL || len(GetShares().Shares) != 0 {
+	if choose("f", 0) != chooseLocal || len(GetShares().Shares) != 0 {
 		t.Error("the shares have not expired")
 	}
-	setShares(t, 0, Shares{"f", nil, 0, 1})
-	setShares(t, 0, Shares{"g", nil, 0, 1})
-	if chooseAction("f", 0) != EXEC_LOCAL || chooseAction("g", 0) != EXEC_REMOTE {
+	setShares(t, 0, Shares{"f", nil, 0, 1, 0})
+	setShares(t, 0, Shares{"g", nil, 0, 1, 0})
+	if choose("f", 0) != chooseLocal || choose("g", 0) != chooseCloud {
 		t.Error("the update did not replace the shares")
 	}
 }
@@ -182,7 +188,7 @@ func TestOverflowIsOffloaded(t *testing.T) {
 // that this node cannot run goes to the cloud.
 func TestWhereARequestCanGo(t *testing.T) {
 	p := setupProbabilistic(t, 1024, 0)
-	setShares(t, 0, Shares{"f", nil, 0, 1}, Shares{"dropped", nil, 0, 0})
+	setShares(t, 0, Shares{"f", nil, 0, 1, 0}, Shares{"dropped", nil, 0, 0, 0})
 	local := testFunction("f", 128)
 	if a, _ := decide(p, offloadable(local)); a != EXEC_LOCAL {
 		t.Errorf("no cloud: action %v", a)
@@ -210,6 +216,82 @@ func TestWhereARequestCanGo(t *testing.T) {
 	}
 	if a, _ := decide(p, offloadable(testFunction("dropped", 128))); a != DROP {
 		t.Errorf("no share: action %v, want dropped", a)
+	}
+}
+
+// addPeers makes nodes of the same area known to this one, all at the address of
+// peer, with the memory available (MB) and the architecture given by key.
+func addPeers(t *testing.T, peer *fakeCloud, memory map[string]int64, arch map[string]string) {
+	t.Helper()
+	host, port, _ := net.SplitHostPort(peer.Listener.Addr().String())
+	p, _ := strconv.Atoi(port)
+	var nodes []registration.NodeRegistration
+	status := map[string]*registration.StatusInformation{}
+	for key, m := range memory {
+		a := container.X86
+		if arch[key] != "" {
+			a = arch[key]
+		}
+		nodes = append(nodes, registration.NodeRegistration{
+			NodeID: node.NodeID{Area: "edge", Key: key, Arch: a}, IPAddress: host, APIPort: p})
+		if m >= 0 { // else its status is not known
+			status[key] = &registration.StatusInformation{AvailableMemory: m}
+		}
+	}
+	registration.SetNeighbors(nodes, status)
+	t.Cleanup(func() { registration.SetNeighbors(nil, nil) })
+}
+
+// Peers are drawn in proportion to their memory, among those that can serve f.
+func TestChoiceOfThePeer(t *testing.T) {
+	f := testFunction("f", 128)
+	f.SupportedArchs = []string{container.X86}
+	if edgeTargetFor(f) != nil {
+		t.Fatal("a peer, but there is none")
+	}
+	addPeers(t, startCloud(t, container.X86), map[string]int64{"a": 1000, "b": 3000, "full": 127, "arm": 9000, "silent": -1},
+		map[string]string{"arm": container.ARM})
+	const n = 20_000
+	got := map[string]float64{}
+	for i := 0; i < n; i++ {
+		got[edgeTargetFor(f).Key] += 1. / n
+	}
+	if len(got) != 2 || math.Abs(got["a"]-0.25) > 5*math.Sqrt(0.25*0.75/n) {
+		t.Errorf("peers chosen: %v", got)
+	}
+}
+
+// The share for the peers: executed there once, or here if it is not possible.
+func TestOffloadToAPeer(t *testing.T) {
+	stubExecutor(t, nil, nil)
+	p := setupProbabilistic(t, 1024, 0)
+	cloud := startCloud(t, container.X86)
+	peer := startCloud(t, container.X86)
+	registration.SetRemoteOffloadingTarget(nil)
+	runScheduler(t, p)
+	setShares(t, 0, Shares{"f", nil, 0, 0, 1})
+	f := testFunction("f", 128)
+	f.SupportedArchs = []string{container.X86, container.ARM}
+	submit := func(r *scheduledRequest) {
+		if _, err := SubmitRequest(r.Request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit(offloadable(f)) // no peers
+	addPeers(t, peer, map[string]int64{"a": 1000}, nil)
+	submit(newTestRequest(f)) // not offloadable, as if it came from a peer
+	if n := peer.served.Load(); n != 0 {
+		t.Fatalf("the peer has served %d requests", n)
+	}
+	submit(offloadable(f))
+	if n := peer.served.Load(); n != 1 || peer.last.Load().CanDoOffloading || cloud.served.Load() != 0 {
+		t.Errorf("the peer has served %d requests, the last %+v", n, peer.last.Load())
+	}
+	o, _ := GetObservations(0)
+	for i, want := range []ObservedCompletion{{Outcome: "executed"}, {Outcome: "executed"}, {Outcome: "offloaded", Target: "edge"}} {
+		if c := o.Completions[i]; c.Outcome != want.Outcome || c.Target != want.Target {
+			t.Errorf("request %d: %+v", i, c)
+		}
 	}
 }
 
@@ -246,7 +328,7 @@ func TestProbabilisticUnderLoad(t *testing.T) {
 				return
 			default:
 				x := float64(i%11) / 10
-				_ = SetShares(SharesUpdate{Shares: []Shares{{"f", nil, x, 1 - x}, {"g", nil, 1 - x, x}}})
+				_ = SetShares(SharesUpdate{Shares: []Shares{{"f", nil, x, 1 - x, 0}, {"g", nil, 1 - x, x, 0}}})
 				read()
 				time.Sleep(time.Millisecond)
 			}
@@ -334,7 +416,7 @@ func TestObservations(t *testing.T) {
 	if c := by[2]; c.Outcome != "executed" || !c.Warm || !inOrder(c) || c.Acquired < by[1].ExecEnd {
 		t.Errorf("from the queue: %+v", c)
 	}
-	if c := by[3]; c.Outcome != "offloaded" || c.Failed || c.Duration != 0.2 || c.InitTime != 0.1 || c.ExecEnd != 0 {
+	if c := by[3]; c.Outcome != "offloaded" || c.Target != "cloud" || c.Failed || c.Duration != 0.2 || c.InitTime != 0.1 || c.ExecEnd != 0 {
 		t.Errorf("offloaded: %+v", c)
 	}
 	if c := by[4]; c.Outcome != "offloaded" || !c.Failed {

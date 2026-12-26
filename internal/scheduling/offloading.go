@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net/http"
 	"time"
 
@@ -62,6 +63,44 @@ func pickEdgeNodeForOffloading(r *scheduledRequest) (url string, err error) {
 	}
 
 	return "", NoSuitableNode
+}
+
+// Values of scheduledRequest.target.
+const (
+	targetCloud = "cloud" // the remote area
+	targetEdge  = "edge"  // a peer in the area of this node
+)
+
+// edgeTargetFor returns the peer that a request of f is offloaded to, or nil if
+// there is none: one of the nearest that can run f and has enough memory, free
+// or used by idle containers only. It is drawn at random, with probabilities
+// proportional to that memory, so that the requests of many nodes, which know
+// the status of their peers with some delay, do not all go to the same one.
+func edgeTargetFor(f *function.Function) *registration.NodeRegistration {
+	peers, status := registration.GetNearestNeighbors(), registration.GetFullNeighborInfo()
+	available := func(p *registration.NodeRegistration) float64 {
+		s, ok := status[p.Key]
+		if !ok || !f.SupportsArch(p.Arch) || s.AvailableMemory < f.MemoryMB {
+			return 0
+		}
+		return float64(s.AvailableMemory)
+	}
+	total := 0.0
+	for i := range peers {
+		total += available(&peers[i])
+	}
+	x := rand.Float64() * total
+	var target *registration.NodeRegistration
+	for i := range peers {
+		if m := available(&peers[i]); m > 0 {
+			target = &peers[i]
+			if x < m {
+				break
+			}
+			x -= m
+		}
+	}
+	return target
 }
 
 func Offload(r *scheduledRequest, serverUrl string) error {

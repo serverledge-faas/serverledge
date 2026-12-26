@@ -28,6 +28,7 @@ type ObservedCompletion struct {
 	Function  string  `json:"function"`
 	Class     int64   `json:"class"`
 	Outcome   string  `json:"outcome"`          // executed, offloaded, dropped, failed
+	Target    string  `json:"target,omitempty"` // of an offloaded one: cloud or edge
 	Failed    bool    `json:"failed,omitempty"` // no result, also if offloaded
 	Warm      bool    `json:"warm,omitempty"`
 	Arrival   int64   `json:"arrival"`
@@ -129,6 +130,7 @@ func observeCompletion(r *scheduledRequest, outcome string, err error) {
 	c := ObservedCompletion{Function: r.Fun.Name, Class: r.Class, Outcome: outcome, Failed: err != nil,
 		Arrival: instrument.Stamp(r.Arrival)}
 	if outcome == "offloaded" {
+		c.Target = r.target
 		c.Warm, c.Duration, c.InitTime, c.Latency = r.IsWarmStart, r.Duration, r.InitTime, r.OffloadLatency
 	} else if t := r.Timing; t != nil {
 		c.Warm = t.Acquired != 0 && t.Acquired == t.Ready

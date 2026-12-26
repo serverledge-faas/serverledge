@@ -1,7 +1,8 @@
 # Probabilistic offloading
 
 With `scheduler.policy: probabilistic`, a node keeps a share of the requests of
-each function (and, if set, QoS class) and offloads the others to the remote area (`registry.remote.area`).
+each function (and, if set, QoS class) and offloads the others to the remote area
+(`registry.remote.area`) or to its peers, the nodes in its own area.
 The node only applies the shares: they are set through its API, usually by an
 external *controller*, which can read the recent arrivals and completions from
 the same API and use any method to choose them.
@@ -10,16 +11,21 @@ For each request that can be offloaded (`CanDoOffloading: true` in the
 invocation; it is `false` if missing):
 
 1. its function's shares decide, at random, whether it stays on the node, is
-   offloaded or is dropped;
+   offloaded to the remote area or to a peer, or is dropped;
 2. if it stays, it is served as by the `default` policy: a warm container, a new
    one, or a place in the queue (`scheduler.queue.capacity`);
-3. if there is no room for it on the node, it is offloaded.
+3. if there is no room for it on the node, it is offloaded to the remote area.
+
+The peer is one of the nearest that can run the function and have enough memory,
+drawn with probabilities proportional to the memory that running functions do not
+use. Nodes ask their peers for it every `registry.nearby.interval` seconds. A
+request is offloaded once: the node that receives it executes or drops it.
 
 A function without valid shares keeps all its requests, so only what does not
 fit is offloaded. This is the case of a function created after the last update,
 of all the functions before the first one, and of all of them when the shares
 expire because the controller has stopped. Requests that cannot be offloaded, or
-for which the remote area has no suitable node, stay on the node.
+for which there is no suitable node, stay on the node.
 
 Some special cases: `local: 1` offloads only when the node is full; `local: 0,
 cloud: 1` offloads everything; `local: 0.7, cloud: 0` accepts 70% of the requests
@@ -53,9 +59,9 @@ without `class` is for all its other classes:
 The class counts only for this choice: the requests that stay on the node share
 its containers and queue, without priorities.
 
-`local` and `cloud` are at least 0 and their sum is 1 at most; the rest is
-dropped. After `ttl` seconds (default: 180) the shares are no longer valid. If
-anything is wrong the answer is `400` and nothing changes.
+`local`, `cloud` and `edge` (the peers) are 0 if missing, and their sum is 1 at
+most; the rest is dropped. After `ttl` seconds (default: 180) the shares are no
+longer valid. If anything is wrong the answer is `400` and nothing changes.
 
 ### `GET /offloading/probabilities`
 
@@ -73,7 +79,7 @@ decision on them) and completions. Times are Unix nanoseconds.
         "completions": [
             {"function": "isprime", "class": 0, "outcome": "executed", "warm": true,
              "arrival": …, "acquired": …, "ready": …, "exec_start": …, "exec_end": …},
-            {"function": "isprime", "class": 0, "outcome": "offloaded", "arrival": …,
+            {"function": "isprime", "class": 0, "outcome": "offloaded", "target": "cloud", "arrival": …,
              "duration": 0.12, "init_time": 0.01, "latency": 0.05}
         ]
     }
@@ -83,12 +89,12 @@ decision on them) and completions. Times are Unix nanoseconds.
   `scheduler.observations.capacity` (default: 65536).
 - A different `epoch` means that the node has restarted: the numbers start again
   from 0.
-- The node keeps them in memory: about 180 bytes per request, 6 MB when the default
+- The node keeps them in memory: about 200 bytes per request, 6.5 MB when the default
   capacity (some 32000 requests) is full.
 - For an executed request, `acquired - arrival` is the time in the queue,
   `ready - acquired` that of the cold start, `exec_end - exec_start` that of the
   execution. (`InitTime` in the response to the client includes the queue.)
-- For an offloaded request, `duration` and `init_time` (seconds) come from the
+- For an offloaded request, `target` is `cloud` or `edge`; `duration` and `init_time` (seconds) come from the
   remote node, and `latency` is the rest of the time spent. They are missing for
   asynchronous requests. `failed` is true for those without a result.
 

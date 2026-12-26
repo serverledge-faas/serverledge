@@ -248,5 +248,6 @@ func handleCloudOffload(r *scheduledRequest) {
 		dropRequest(r)
 		return
 	}
+	r.target = targetCloud
 	handleOffload(r, target.APIUrl())
 }

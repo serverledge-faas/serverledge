@@ -10,6 +10,7 @@ type scheduledRequest struct {
 	*function.Request
 	*function.ExecutionReport
 	offloaded       bool
+	target          string // where it is offloaded: targetCloud, targetEdge or, if not known, empty
 	decisionChannel chan schedDecision
 }
 
