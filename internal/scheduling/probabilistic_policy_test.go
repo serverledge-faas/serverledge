@@ -55,6 +55,12 @@ func decide(p Policy, r *scheduledRequest) (action, bool) {
 	}
 }
 
+// chosen draws once for a function, without a class.
+func chosen(function string) choice {
+	o := oddsFor(function, 0)
+	return o.draw()
+}
+
 func TestSharesAreRespected(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
 	setShares(t, 0, Shares{"a", nil, 0.7, 0.3, 0}, Shares{"b", nil, 0.5, 0.2, 0}, Shares{"none", nil, 0, 1, 0},
@@ -67,7 +73,8 @@ func TestSharesAreRespected(t *testing.T) {
 	} {
 		var got [4]float64
 		for i := 0; i < n; i++ {
-			got[choose(name, 0)] += 1. / n
+			o := oddsFor(name, 0)
+			got[o.draw()] += 1. / n
 		}
 		for a := range got {
 			sd := math.Sqrt(want[a] * (1 - want[a]) / n)
@@ -91,7 +98,8 @@ func TestInvalidSharesChangeNothing(t *testing.T) {
 		"no function": {Shares: []Shares{{"", nil, 1, 0, 0}}},
 		"twice":       {Shares: []Shares{{"f", nil, 1, 0, 0}, {"f", nil, 0, 1, 0}}},
 		"one of two":  {Shares: []Shares{{"g", nil, 1, 0, 0}, {"h", nil, 2, 0, 0}}},
-		"ttl":         {TTL: -1},
+		"ttl":         {TTL: -0.5},
+		"ttl -2":      {TTL: -2},
 		"NaN ttl":     {TTL: math.NaN()},
 		"endless ttl": {TTL: math.Inf(1)},
 	} {
@@ -148,17 +156,33 @@ func TestSharesNeedThePolicy(t *testing.T) {
 func TestSharesExpireAndAreReplaced(t *testing.T) {
 	setupProbabilistic(t, 512, 0)
 	setShares(t, 0.05, Shares{"f", nil, 0, 1, 0})
-	if choose("f", 0) != chooseCloud {
+	if chosen("f") != chooseCloud {
 		t.Fatal("not offloaded")
 	}
 	time.Sleep(60 * time.Millisecond)
-	if choose("f", 0) != chooseLocal || len(GetShares().Shares) != 0 {
+	if chosen("f") != chooseLocal || len(GetShares().Shares) != 0 {
 		t.Error("the shares have not expired")
 	}
 	setShares(t, 0, Shares{"f", nil, 0, 1, 0})
 	setShares(t, 0, Shares{"g", nil, 0, 1, 0})
-	if choose("f", 0) != chooseLocal || choose("g", 0) != chooseCloud {
+	if chosen("f") != chooseLocal || chosen("g") != chooseCloud {
 		t.Error("the update did not replace the shares")
+	}
+}
+
+func TestSharesThatDoNotExpire(t *testing.T) {
+	setupProbabilistic(t, 512, 0)
+	if u := GetShares(); u.TTL != 0 {
+		t.Errorf("ttl %v before any update", u.TTL)
+	}
+	setShares(t, NoExpiration, Shares{"f", nil, 0, 1, 0})
+	if u := GetShares(); chosen("f") != chooseCloud || u.TTL != NoExpiration || len(u.Shares) != 1 {
+		t.Errorf("shares %+v", u)
+	}
+	setShares(t, 0.02, Shares{"f", nil, 0, 1, 0})
+	time.Sleep(30 * time.Millisecond)
+	if chosen("f") != chooseLocal {
+		t.Error("the next update does not expire either")
 	}
 }
 
@@ -208,8 +232,81 @@ func TestOverflowIsDropped(t *testing.T) {
 	if a, ok := decide(p, offloadable(g)); !ok || a != EXEC_REMOTE {
 		t.Errorf("share of the cloud: %v %v, want offloaded", a, ok)
 	}
-	if p.setFallback("clod") == nil || !p.dropOverflow {
+	if p.setFallback("clod") == nil || p.fallback != fallbackDrop {
 		t.Error("an invalid fallback was accepted")
+	}
+}
+
+// With the fallback "redraw", what is not possible leaves its share to the
+// others, in proportion.
+func TestRedraw(t *testing.T) {
+	viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, "redraw")
+	t.Cleanup(func() { viper.Set(config.SCHEDULING_PROBABILISTIC_FALLBACK, nil) })
+	cloud := startCloud(t, container.X86)
+	target := registration.GetRemoteOffloadingTarget()
+	peers := map[string]int64{"a": 1000}
+	const n = 5000
+	for _, c := range []struct {
+		name, function                        string
+		full, offloadable, hasCloud, hasPeers bool
+		want                                  [4]float64 // dropped, local, cloud, edge
+	}{
+		{"all possible", "f", false, true, true, true, [4]float64{0.1, 0.5, 0.1, 0.3}},
+		{"node full", "f", true, true, true, true, [4]float64{0.2, 0, 0.2, 0.6}},
+		{"no peers", "f", false, true, true, false, [4]float64{1. / 7, 5. / 7, 1. / 7, 0}},
+		{"node full, no peers", "f", true, true, true, false, [4]float64{0.5, 0, 0.5, 0}},
+		{"no cloud", "f", false, true, false, true, [4]float64{1. / 9, 5. / 9, 0, 3. / 9}},
+		{"from a peer", "f", false, false, true, true, [4]float64{1. / 6, 5. / 6, 0, 0}},
+		{"from a peer, node full", "f", true, false, true, true, [4]float64{1, 0, 0, 0}},
+		{"node full, nothing left", "local", true, true, true, true, [4]float64{0, 0, 1, 0}},
+		{"node full, nothing left, no cloud", "local", true, true, false, true, [4]float64{1, 0, 0, 0}},
+		{"node full, no shares", "unknown", true, true, true, true, [4]float64{0, 0, 1, 0}},
+		{"from a peer, nothing left", "cloud", false, false, true, true, [4]float64{1, 0, 0, 0}},
+	} {
+		registration.SetRemoteOffloadingTarget(nil)
+		if c.hasCloud {
+			registration.SetRemoteOffloadingTarget(target)
+		}
+		addPeers(t, cloud, nil, nil)
+		if c.hasPeers {
+			addPeers(t, cloud, peers, nil)
+		}
+		memory := 256
+		if c.full {
+			memory = 128
+		}
+		p := setupProbabilistic(t, memory, 0)
+		setShares(t, 0, Shares{"f", nil, 0.5, 0.1, 0.3}, Shares{"local", nil, 1, 0, 0}, Shares{"cloud", nil, 0, 1, 0})
+		f := testFunction(c.function, 256)
+		f.SupportedArchs = []string{container.X86, container.ARM}
+		var got [4]float64
+		for i := 0; i < n; i++ {
+			r := newTestRequest(f)
+			r.CanDoOffloading = c.offloadable
+			p.OnArrival(r)
+			d := <-r.decisionChannel
+			switch {
+			case d.action == DROP:
+				got[0] += 1. / n
+			case d.action == EXEC_LOCAL:
+				got[1] += 1. / n
+				node.HandleCompletion(d.cont, f, false)
+			case r.target == targetCloud:
+				got[2] += 1. / n
+			default:
+				got[3] += 1. / n
+			}
+			if len(r.decisionChannel) > 0 {
+				t.Fatalf("%s: two decisions", c.name)
+			}
+		}
+		for a := range got {
+			sd := math.Sqrt(c.want[a] * (1 - c.want[a]) / n)
+			if math.Abs(got[a]-c.want[a]) > 5*sd+1e-9 {
+				t.Errorf("%s: %v, want %v", c.name, got, c.want)
+				break
+			}
+		}
 	}
 }
 

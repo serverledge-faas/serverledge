@@ -14,8 +14,20 @@ invocation; it is `false` if missing):
    offloaded to the remote area or to a peer, or is dropped;
 2. if it stays, it is served as by the `default` policy: a warm container, a new
    one, or a place in the queue (`scheduler.queue.capacity`);
-3. if there is no room for it on the node, it is offloaded to the remote area, or
-   dropped if `scheduler.probabilistic.fallback` is `drop` (default: `cloud`).
+3. if there is no room for it on the node, `scheduler.probabilistic.fallback`
+   decides (see below).
+
+The fallback is one of:
+
+- `cloud` (default): the request is offloaded to the remote area;
+- `drop`: it is dropped;
+- `redraw`: the choice is repeated among the other actions, in proportion to their
+  shares. With `local: 0.5, cloud: 0.1, edge: 0.3` (and 0.1 dropped), a request that
+  finds the node full is offloaded to the remote area with probability 0.2 and to a
+  peer with 0.6, and is dropped with 0.2. If no other action has a share, the
+  request is offloaded to the remote area.
+
+What cannot be offloaded is dropped.
 
 The peer is one of the nearest that can run the function and have enough memory,
 drawn with probabilities proportional to the memory that running functions do not
@@ -26,8 +38,12 @@ A function without valid shares keeps all its requests, so only what does not
 fit is offloaded (or dropped, with that fallback). This is the case of a
 function created after the last update, of all the functions before the first
 one, and of all of them when the shares expire because the controller has
-stopped. Requests that cannot be offloaded, or for which there is no suitable
-node, stay on the node.
+stopped.
+
+Requests that cannot be offloaded, among them those that come from a peer, or for
+which there is no suitable node, stay on the node. With `redraw`, instead, the
+choice is repeated here too, among what is possible for them: one from a peer is
+executed or dropped, in proportion to those two shares.
 
 Some special cases, with the default fallback: `local: 1` offloads only when the
 node is full; `local: 0, cloud: 1` offloads everything; `local: 0.7, cloud: 0`
@@ -63,11 +79,12 @@ its containers and queue, without priorities.
 
 `local`, `cloud` and `edge` (the peers) are 0 if missing, and their sum is 1 at
 most; the rest is dropped. After `ttl` seconds (default: 180) the shares are no
-longer valid. If anything is wrong the answer is `400` and nothing changes.
+longer valid; with `"ttl": -1` they are until the next update, or until the node
+restarts, for static shares without a controller. If anything is wrong the answer is `400` and nothing changes.
 
 ### `GET /offloading/probabilities`
 
-Returns the shares in use, in the same format; `ttl` is the time left.
+Returns the shares in use, in the same format; `ttl` is the time left, or -1.
 
 ### `GET /offloading/observations?since=N`
 

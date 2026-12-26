@@ -11,25 +11,27 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/config"
 )
 
-// ProbabilisticPolicy decides at random, for every request, whether it stays
-// on the node or is offloaded, to the remote area or to a peer in the area of
-// the node (see edgeTargetFor), with the shares of its
-// function, and possibly of its QoS class, set through the API (see SetShares),
-// e.g. by a controller that computes them periodically. The requests that stay are served as by
-// DefaultLocalPolicy, with its queue; those that find no room are offloaded to
-// the remote area, if they can be, or dropped, as configured
-// (config.SCHEDULING_PROBABILISTIC_FALLBACK).
+// ProbabilisticPolicy decides at random, for every request, whether it stays on
+// the node or is offloaded, to the remote area or to a peer in the area of the
+// node (see edgeTargetFor), with the shares of its function, and possibly of its
+// QoS class, set through the API (see SetShares), e.g. by a controller that
+// computes them periodically. The requests that stay are served as by
+// DefaultLocalPolicy, with its queue.
+//
+// If what is chosen for a request is not possible, the fallback decides
+// (config.SCHEDULING_PROBABILISTIC_FALLBACK). With fallbackCloud and
+// fallbackDrop, a request that cannot be offloaded, or for which there is no node
+// to offload to, stays on the node; if there is no room for it, it is offloaded
+// to the remote area, if it can be, or dropped. With fallbackRedraw, the choice is
+// repeated among the other actions, in proportion to their shares; if none is
+// left, the request is offloaded to the remote area, if it can be, or dropped.
 //
 // The class counts only for this choice: the node serves the requests that stay
-// in the same way, whatever their class.
-//
-// A function without valid shares keeps all its requests: without a
-// controller, only the fallback applies. A request that cannot be offloaded, or for
-// which there is no node to offload to, stays on the node. So does one that a peer
-// has offloaded here, unless it is dropped.
+// in the same way, whatever their class. A function without valid shares keeps
+// all its requests: without a controller, only the fallback applies.
 type ProbabilisticPolicy struct {
 	DefaultLocalPolicy
-	dropOverflow bool // the fallback is to drop, not to offload
+	fallback string
 }
 
 // Shares of the requests of a function: those that stay on the node and those
@@ -47,12 +49,16 @@ type Shares struct {
 // SharesUpdate replaces the shares of all the functions.
 type SharesUpdate struct {
 	Shares []Shares `json:"shares"`
-	// TTL is how long the shares are valid (s); by default DefaultSharesTTL.
+	// TTL is how long the shares are valid (s), or NoExpiration; by default (0)
+	// DefaultSharesTTL.
 	TTL float64 `json:"ttl"`
 }
 
 // DefaultSharesTTL is in seconds.
 const DefaultSharesTTL = 180
+
+// NoExpiration, as a TTL, keeps the shares until the next update.
+const NoExpiration = -1
 
 // rounding is the error allowed on a sum of shares that should be 1.
 const rounding = 1e-6
@@ -83,7 +89,12 @@ func (k functionClass) String() string {
 
 type shareTable struct {
 	shares  map[functionClass]Shares
+	forever bool // they do not expire
 	expires time.Time
+}
+
+func (t *shareTable) valid() bool {
+	return t != nil && (t.forever || time.Now().Before(t.expires))
 }
 
 // The shares in use: replaced as a whole, so that no request sees half of an
@@ -103,17 +114,20 @@ func (p *ProbabilisticPolicy) Init() {
 
 // Values of config.SCHEDULING_PROBABILISTIC_FALLBACK.
 const (
-	fallbackCloud = "cloud"
-	fallbackDrop  = "drop"
+	fallbackCloud  = "cloud"
+	fallbackDrop   = "drop"
+	fallbackRedraw = "redraw"
 )
 
 func (p *ProbabilisticPolicy) setFallback(fallback string) error {
-	if fallback != fallbackCloud && fallback != fallbackDrop {
-		return fmt.Errorf("invalid %s: %q (it must be %q or %q)", config.SCHEDULING_PROBABILISTIC_FALLBACK,
-			fallback, fallbackCloud, fallbackDrop)
+	switch fallback {
+	case fallbackCloud, fallbackDrop, fallbackRedraw:
+		p.fallback = fallback
+		return nil
+	default:
+		return fmt.Errorf("invalid %s: %q (it must be %q, %q or %q)", config.SCHEDULING_PROBABILISTIC_FALLBACK,
+			fallback, fallbackCloud, fallbackDrop, fallbackRedraw)
 	}
-	p.dropOverflow = fallback == fallbackDrop
-	return nil
 }
 
 // SharesEnabled tells whether the policy that uses the shares is active.
@@ -131,10 +145,11 @@ func SetShares(u SharesUpdate) error {
 		u.TTL = DefaultSharesTTL
 	}
 	const longest = 10 * 365 * 24 * 3600
-	if !(u.TTL > 0 && u.TTL <= longest) { // false for NaN too
+	forever := u.TTL == NoExpiration
+	if !forever && !(u.TTL > 0 && u.TTL <= longest) { // false for NaN too
 		return fmt.Errorf("invalid ttl: %v", u.TTL)
 	}
-	table := &shareTable{shares: make(map[functionClass]Shares, len(u.Shares)),
+	table := &shareTable{shares: make(map[functionClass]Shares, len(u.Shares)), forever: forever,
 		expires: time.Now().Add(time.Duration(u.TTL * float64(time.Second)))}
 	for _, s := range u.Shares {
 		if s.Function == "" {
@@ -159,11 +174,15 @@ func SetShares(u SharesUpdate) error {
 func GetShares() SharesUpdate {
 	u := SharesUpdate{Shares: []Shares{}}
 	t := currentShares.Load()
-	if t == nil || !time.Now().Before(t.expires) {
+	if !t.valid() {
 		return u
 	}
 	for _, s := range t.shares {
 		u.Shares = append(u.Shares, s)
+	}
+	if t.forever {
+		u.TTL = NoExpiration
+		return u
 	}
 	u.TTL = math.Round(1000*time.Until(t.expires).Seconds()) / 1000
 	return u
@@ -177,64 +196,96 @@ const (
 	chooseLocal
 	chooseCloud
 	chooseEdge
+	choices            // their number
+	chooseNothing = -1 // no choice has a share
 )
 
-// choose draws what to do with a request of a function and QoS class.
-func choose(function string, class int64) choice {
+// odds are the shares by choice; their sum may be less than 1, if some choices
+// have been excluded.
+type odds [choices]float64
+
+// oddsFor returns the shares in use for a function and QoS class.
+func oddsFor(function string, class int64) odds {
 	t := currentShares.Load()
-	if t == nil || !time.Now().Before(t.expires) {
-		return chooseLocal
+	if !t.valid() {
+		return odds{chooseLocal: 1}
 	}
 	s, ok := t.shares[functionClass{function: function, class: class}]
 	if !ok {
 		s, ok = t.shares[functionClass{function: function, others: true}]
 	}
 	if !ok {
-		return chooseLocal
+		return odds{chooseLocal: 1}
 	}
-	x, total := rand.Float64(), s.Local+s.Cloud+s.Edge
-	if total >= 1-rounding { // nothing is dropped: x must be below total
-		x = min(x*total, math.Nextafter(total, 0))
+	o := odds{chooseLocal: s.Local, chooseCloud: s.Cloud, chooseEdge: s.Edge}
+	if rest := 1 - (s.Local + s.Cloud + s.Edge); rest > rounding {
+		o[chooseDrop] = rest
 	}
-	switch {
-	case x < s.Local:
-		return chooseLocal
-	case x < s.Local+s.Cloud:
-		return chooseCloud
-	case x < total:
-		return chooseEdge
-	default:
-		return chooseDrop
+	return o
+}
+
+// draw chooses at random, in proportion to the shares.
+func (o *odds) draw() choice {
+	total := 0.0
+	for _, share := range o {
+		total += share
 	}
+	x := rand.Float64() * total
+	last := choice(chooseNothing)
+	for c, share := range o {
+		if share > 0 {
+			last = choice(c) // also if x is not below the last one, for the rounding
+			if x < share {
+				break
+			}
+			x -= share
+		}
+	}
+	return last
 }
 
 func (p *ProbabilisticPolicy) OnArrival(r *scheduledRequest) {
-	toCloud := r.CanDoOffloading && cloudTargetFor(r.Fun) != nil
-	switch choose(r.Fun.Name, r.Class) {
+	o := oddsFor(r.Fun.Name, r.Class)
+	c := o.draw()
+	done := p.try(r, c)
+	if p.fallback == fallbackRedraw {
+		for !done && c != chooseNothing {
+			o[c] = 0
+			c = o.draw()
+			done = p.try(r, c)
+		}
+	} else if !done && c != chooseLocal {
+		done = p.try(r, chooseLocal)
+	}
+	if done || (p.fallback != fallbackDrop && p.try(r, chooseCloud)) {
+		return
+	}
+	log.Printf("Dropping %s: no room on the node", r)
+	dropRequest(r)
+}
+
+// try does what c says with r, or returns false if it is not possible.
+func (p *ProbabilisticPolicy) try(r *scheduledRequest, c choice) bool {
+	switch c {
 	case chooseDrop:
 		dropRequest(r)
-		return
+		return true
+	case chooseLocal:
+		return p.serveLocally(r)
 	case chooseCloud:
-		if toCloud {
+		if r.CanDoOffloading && cloudTargetFor(r.Fun) != nil {
 			handleCloudOffload(r)
-			return
+			return true
 		}
 	case chooseEdge:
-		if r.CanDoOffloading {
-			if peer := edgeTargetFor(r.Fun); peer != nil {
-				r.target = targetEdge
-				handleOffload(r, peer.APIUrl())
-				return
-			}
+		if !r.CanDoOffloading {
+			return false
+		}
+		if peer := edgeTargetFor(r.Fun); peer != nil {
+			r.target = targetEdge
+			handleOffload(r, peer.APIUrl())
+			return true
 		}
 	}
-	if p.serveLocally(r) {
-		return
-	}
-	if toCloud && !p.dropOverflow {
-		handleCloudOffload(r)
-	} else {
-		log.Printf("Dropping %s: no room on the node", r)
-		dropRequest(r)
-	}
+	return false
 }
