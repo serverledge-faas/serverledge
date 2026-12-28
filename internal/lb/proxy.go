@@ -89,7 +89,7 @@ func leastBusy(balancer middleware.ProxyBalancer, fun *function.Function) *middl
 	for _, t := range balancer.(interface {
 		allTargets() []*middleware.ProxyTarget
 	}).allTargets() {
-		if arch, _ := t.Meta["arch"].(string); !fun.SupportsArch(arch) || !NodeMetrics.IsLargeEnough(t.Name, fun) {
+		if !canRunOn(t, fun) || !NodeMetrics.IsLargeEnough(t.Name, fun) {
 			continue
 		}
 		if _, cpu := NodeMetrics.GetFree(t.Name); best == nil || cpu > most {

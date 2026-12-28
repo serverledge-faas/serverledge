@@ -147,7 +147,7 @@ func getTargets(region string) ([]*middleware.ProxyTarget, error) {
 		if err != nil {
 			return nil, err
 		}
-		archMap := echo.Map{"arch": target.Arch}
+		archMap := echo.Map{"arch": target.Arch, "firecracker": target.Firecracker}
 		targets = append(targets, &middleware.ProxyTarget{Name: target.Key, URL: parsedUrl, Meta: archMap})
 	}
 

@@ -240,6 +240,19 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		return c.String(http.StatusUnprocessableEntity, "Invalid memory limit")
 	}
 
+	switch f.Sandbox {
+	case "", function.SandboxDocker:
+	case function.SandboxFirecracker:
+		if f.MemoryMB < container.MicroVMMinMemoryMB {
+			return c.String(http.StatusUnprocessableEntity, fmt.Sprintf("Invalid memory limit: microVMs need at least %d MB", container.MicroVMMinMemoryMB))
+		}
+		if f.CPUDemand > container.MicroVMMaxCPUs {
+			return c.String(http.StatusUnprocessableEntity, fmt.Sprintf("Invalid CPU demand: microVMs have at most %d CPUs", container.MicroVMMaxCPUs))
+		}
+	default:
+		return c.String(http.StatusUnprocessableEntity, "Invalid sandbox")
+	}
+
 	if f.MaxConcurrency <= 0 {
 		f.MaxConcurrency = 1
 	}

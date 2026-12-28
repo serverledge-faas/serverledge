@@ -45,8 +45,8 @@ func (p *EdgePolicy) OnArrival(r *scheduledRequest) {
 }
 
 func tryLocalExecution(r *scheduledRequest) {
-	if !r.Fun.SupportsArch(node.LocalNode.Arch) {
-		// If the current node architecture is not supported by the function's runtime, we can only drop it, since
+	if !canRunHere(r.Fun) {
+		// If the current node does not support the function (its architecture or sandbox), we can only drop it, since
 		// offloading was already tried unsuccessfully, or it was disabled for this request.
 		dropRequest(r)
 		return

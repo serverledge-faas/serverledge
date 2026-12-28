@@ -26,6 +26,9 @@ type Function struct {
 	CustomImage     string   // used if custom runtime is chosen
 	SupportedArchs  []string // list of supported architectures by the runtime
 	Signature       *Signature
+	// Sandbox is what isolates the instances of the function: SandboxDocker
+	// (also if empty) or SandboxFirecracker.
+	Sandbox string `json:",omitempty"`
 	// Version identifies the definition of the function: it is set when the
 	// function is created or updated (Unix time in nanoseconds), so that
 	// containers running an older definition can be recognized.
@@ -42,6 +45,23 @@ func getEtcdKey(funcName string) string {
 
 func (f *Function) SupportsArch(arch string) bool {
 	return slices.Contains(f.SupportedArchs, arch)
+}
+
+// Values of Function.Sandbox.
+const (
+	SandboxDocker      = "docker"
+	SandboxFirecracker = "firecracker"
+)
+
+// NeedsFirecracker reports whether the function runs in Firecracker microVMs.
+func (f *Function) NeedsFirecracker() bool {
+	return f.Sandbox == SandboxFirecracker
+}
+
+// CanRunOn reports whether a node with the given architecture, that may support
+// Firecracker, can run the function.
+func (f *Function) CanRunOn(arch string, firecracker bool) bool {
+	return f.SupportsArch(arch) && (firecracker || !f.NeedsFirecracker())
 }
 
 // GetFunction retrieves a Function given its name. If it doesn't exist, returns false
@@ -156,6 +176,7 @@ func (f *Function) Equals(f2 *Function) bool {
 		f.Runtime == f2.Runtime &&
 		f.Handler == f2.Handler &&
 		f.MemoryMB == f2.MemoryMB &&
+		f.NeedsFirecracker() == f2.NeedsFirecracker() &&
 		f.TarFunctionCode == f2.TarFunctionCode)
 }
 
@@ -200,6 +221,7 @@ type Description struct {
 	CPUDemand      float64
 	MaxConcurrency int16
 	SupportedArchs []string
+	Sandbox        string `json:",omitempty"`
 	Version        int64
 }
 

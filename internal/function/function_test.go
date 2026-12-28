@@ -56,3 +56,13 @@ func TestListLargeFunctions(t *testing.T) {
 		}
 	}
 }
+
+func TestEqualsSandbox(t *testing.T) {
+	unset, docker, firecracker := &Function{Name: "f"}, &Function{Name: "f", Sandbox: SandboxDocker}, &Function{Name: "f", Sandbox: SandboxFirecracker}
+	if !unset.Equals(docker) {
+		t.Error("Docker is not the default sandbox")
+	}
+	if unset.Equals(firecracker) {
+		t.Error("functions with different sandboxes are equal")
+	}
+}

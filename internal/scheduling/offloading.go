@@ -48,7 +48,7 @@ func pickEdgeNodeForOffloading(r *scheduledRequest) (url string, err error) {
 		if !ok {
 			continue
 		}
-		if r.Fun.SupportsArch(nodeReg.Arch) && status.AvailableMemory > maxMem {
+		if r.Fun.CanRunOn(nodeReg.Arch, nodeReg.Firecracker) && status.AvailableMemory > maxMem {
 			maxMem = status.AvailableMemory
 			bestNode = &nodeReg
 		}
@@ -80,7 +80,7 @@ func edgeTargetFor(f *function.Function) *registration.NodeRegistration {
 	peers, status := registration.GetNearestNeighbors(), registration.GetFullNeighborInfo()
 	available := func(p *registration.NodeRegistration) float64 {
 		s, ok := status[p.Key]
-		if !ok || !f.SupportsArch(p.Arch) || s.AvailableMemory < f.MemoryMB {
+		if !ok || !f.CanRunOn(p.Arch, p.Firecracker) || s.AvailableMemory < f.MemoryMB {
 			return 0
 		}
 		return float64(s.AvailableMemory)

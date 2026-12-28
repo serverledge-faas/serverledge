@@ -21,7 +21,7 @@ func (p *CloudEdgePolicy) OnCompletion(_ *function.Function, _ *function.Executi
 
 func (p *CloudEdgePolicy) OnArrival(r *scheduledRequest) {
 
-	canRunLocally := r.Fun.SupportsArch(node.LocalNode.Arch)
+	canRunLocally := canRunHere(r.Fun)
 	if canRunLocally {
 		containerID, warm, err := node.AcquireContainer(r.Fun, false)
 		if err == nil {
@@ -33,7 +33,7 @@ func (p *CloudEdgePolicy) OnArrival(r *scheduledRequest) {
 	if r.CanDoOffloading {
 		handleCloudOffload(r)
 	} else {
-		log.Printf("Dropping request because cannot exec locally (architecutre is supported: %t) and cannot offload", canRunLocally)
+		log.Printf("Dropping request because cannot exec locally (supported by this node: %t) and cannot offload", canRunLocally)
 		dropRequest(r)
 	}
 }

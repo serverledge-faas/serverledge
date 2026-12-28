@@ -12,6 +12,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/config"
+	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
@@ -44,6 +45,13 @@ func main() {
 	myArch := config.GetString(config.NODE_ARCHITECTURE, "")
 	if myArch != "" {
 		node.LocalNode.Arch = myArch // otherwise, the auto-detected value is kept
+	}
+
+	if config.GetBool(config.FIRECRACKER_ENABLED, false) {
+		if _, err := container.InitFirecrackerFactory(); err != nil {
+			log.Fatalf("Cannot enable Firecracker: %v", err)
+		}
+		node.LocalNode.Firecracker = true
 	}
 
 	err := registration.RegisterNode()

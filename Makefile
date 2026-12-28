@@ -1,6 +1,6 @@
 BIN=bin
 GO=go
-all: serverledge executor serverledge-cli lb
+all: serverledge executor serverledge-cli lb microvm-init
 
 serverledge:
 	$(GO) build -o $(BIN)/$@ cmd/$@/main.go
@@ -13,6 +13,10 @@ serverledge-cli:
 
 executor:
 	CGO_ENABLED=0 $(GO) build -o $(BIN)/$@ cmd/$@/executor.go
+
+# init process of the Firecracker microVMs (must be static)
+microvm-init:
+	CGO_ENABLED=0 GOOS=linux $(GO) build -ldflags="-s -w" -o $(BIN)/$@ ./cmd/$@
 
 DOCKERHUB_USER=grussorusso
 images:  image-python image-nodejs17ng image-base image-go
@@ -41,7 +45,7 @@ test:
 unit-test:
 	go test -v -short ./internal/container/... ./internal/lb/...
 
-.PHONY: serverledge serverledge-cli lb executor test unit-test integration-test images
+.PHONY: serverledge serverledge-cli lb executor microvm-init test unit-test integration-test images
 
 clean:
 	@test -n "$(BIN)" && [ -d "$(BIN)" ] && rm -rf $(BIN) || { echo "Invalid BIN directory: $(BIN)"; exit 1; } && go clean -testcache

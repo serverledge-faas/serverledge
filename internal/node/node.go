@@ -18,6 +18,8 @@ type NodeID struct {
 	Area string
 	Key  string
 	Arch string
+	// Firecracker: the node can run functions in Firecracker microVMs
+	Firecracker bool
 }
 
 var LocalNode NodeID

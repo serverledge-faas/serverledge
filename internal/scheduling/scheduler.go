@@ -231,11 +231,16 @@ func handleOffload(r *scheduledRequest, serverHost string) {
 	}
 }
 
+// canRunHere reports whether this node supports what f needs.
+func canRunHere(f *function.Function) bool {
+	return f.CanRunOn(node.LocalNode.Arch, node.LocalNode.Firecracker)
+}
+
 // cloudTargetFor returns the node (or load balancer) of the remote area that
 // requests of f can be offloaded to, or nil.
 func cloudTargetFor(f *function.Function) *registration.NodeRegistration {
 	target := registration.GetRemoteOffloadingTarget()
-	if target == nil || !(target.IsLoadBalancer || f.SupportsArch(target.Arch)) {
+	if target == nil || !(target.IsLoadBalancer || f.CanRunOn(target.Arch, target.Firecracker)) {
 		return nil
 	}
 	return target

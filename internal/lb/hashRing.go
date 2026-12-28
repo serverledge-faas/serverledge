@@ -43,6 +43,12 @@ func (r *HashRing) Add(t *middleware.ProxyTarget) {
 	r.targetList = append(r.targetList, t)
 }
 
+// canRunOn reports whether a node can run the function.
+func canRunOn(target *middleware.ProxyTarget, fun *function.Function) bool {
+	firecracker, _ := target.Meta["firecracker"].(bool)
+	return fun.CanRunOn(target.Meta["arch"].(string), firecracker)
+}
+
 func (r *HashRing) Get(fun *function.Function) *middleware.ProxyTarget {
 	if len(r.ring) == 0 {
 		return nil
@@ -56,7 +62,7 @@ func (r *HashRing) Get(fun *function.Function) *middleware.ProxyTarget {
 	}
 	candidate := r.targets[r.ring[idx]] // here we use the map to get the node corresponding to the hash
 
-	if r.resourceChecker.HasEnoughResources(candidate, fun) && fun.SupportsArch(candidate.Meta["arch"].(string)) {
+	if r.resourceChecker.HasEnoughResources(candidate, fun) && canRunOn(candidate, fun) {
 		return candidate
 	}
 
@@ -78,7 +84,7 @@ func (r *HashRing) Get(fun *function.Function) *middleware.ProxyTarget {
 		candidate = r.targets[r.ring[idx]]     // new candidate: idx is the replica's index. candidate is the corresponding physical node
 		_, alreadySeen := seen[candidate.Name] // I check if it's in the map (meaning I already tried it)
 
-		if !alreadySeen && r.resourceChecker.HasEnoughResources(candidate, fun) && fun.SupportsArch(candidate.Meta["arch"].(string)) {
+		if !alreadySeen && r.resourceChecker.HasEnoughResources(candidate, fun) && canRunOn(candidate, fun) {
 			return candidate
 		} else {
 			seen[candidate.Name] = struct{}{} // it's a map, it doesn't really matter if alreadySeen was true or not, there are no duplicates

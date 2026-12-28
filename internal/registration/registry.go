@@ -7,6 +7,7 @@ import (
 	"net"
 	"path"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,10 @@ import (
 const registryBaseDirectory = "registry"
 const registryLoadBalancerDirectory = "__lb"
 const etcdLeaseTTL = 120
+
+// firecrackerCapability is an optional field at the end of the registration of
+// a node (which nodes with a previous version ignore).
+const firecrackerCapability = "firecracker"
 
 // mutex protects the three variables below. The slice of the nearest neighbors is
 // replaced, never changed.
@@ -92,6 +97,9 @@ func registerToEtcd(asLoadBalancer bool) error {
 	arch := runtime.GOARCH
 
 	payload := fmt.Sprintf("%s;%d;%d;%s", registeredLocalIP, apiPort, udpPort, arch)
+	if node.LocalNode.Firecracker {
+		payload += ";" + firecrackerCapability
+	}
 
 	SelfRegistration = &NodeRegistration{NodeID: node.LocalNode, IPAddress: registeredLocalIP, APIPort: apiPort, UDPPort: udpPort, IsLoadBalancer: asLoadBalancer}
 
@@ -153,8 +161,9 @@ func parseEtcdRegisteredNode(area string, key string, payload []byte) (NodeRegis
 	}
 
 	arch := split[3]
+	firecracker := slices.Contains(split[4:], firecrackerCapability)
 
-	return NodeRegistration{NodeID: node.NodeID{Area: area, Key: key, Arch: arch}, IPAddress: ipAddress, APIPort: apiPort, UDPPort: udpPort}, nil
+	return NodeRegistration{NodeID: node.NodeID{Area: area, Key: key, Arch: arch, Firecracker: firecracker}, IPAddress: ipAddress, APIPort: apiPort, UDPPort: udpPort}, nil
 }
 
 // GetNodesInArea is used to obtain the list of  other server's addresses under a specific local Area

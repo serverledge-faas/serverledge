@@ -11,6 +11,31 @@ const API_IP = "api.ip"
 // even if they are locally available (true/false).
 const FACTORY_REFRESH_IMAGES = "factory.images.refresh"
 
+// Allows the node to run functions in Firecracker microVMs (default: false)
+const FIRECRACKER_ENABLED = "firecracker.enabled"
+
+// Path of the firecracker executable (default: found in the PATH)
+const FIRECRACKER_BINARY = "firecracker.binary"
+
+// Directory for the root filesystems and the state of the microVMs
+// (default: serverledge/firecracker in the cache directory of the user)
+const FIRECRACKER_DIR = "firecracker.dir"
+
+// Path of the uncompressed Linux kernel of the microVMs (default: vmlinux in
+// firecracker.dir)
+const FIRECRACKER_KERNEL = "firecracker.kernel"
+
+// Path of the microvm-init executable (default: next to the node executable)
+const FIRECRACKER_INIT = "firecracker.init"
+
+// Prefix of the names of the network interfaces for the microVMs, followed by
+// a number (default: "sledge")
+const FIRECRACKER_TAP_PREFIX = "firecracker.tap.prefix"
+
+// Comma-separated addresses of the name servers for the microVMs (default:
+// those of the host)
+const FIRECRACKER_DNS = "firecracker.dns"
+
 // Amount of memory available for the container pool (in MB)
 const POOL_MEMORY_MB = "container.pool.memory"
 

@@ -120,8 +120,9 @@ func (p *DefaultLocalPolicy) OnArrival(r *scheduledRequest) {
 // no room, neither in the queue, or the node cannot run the function.
 func (p *DefaultLocalPolicy) serveLocally(r *scheduledRequest) bool {
 
-	if !r.Fun.SupportsArch(node.LocalNode.Arch) {
-		log.Printf("%s supports %v, we are on %v", r.Fun.Name, r.Fun.SupportedArchs, node.LocalNode.Arch)
+	if !canRunHere(r.Fun) {
+		log.Printf("%s supports %v (sandbox: %q), we are on %v (Firecracker: %t)", r.Fun.Name, r.Fun.SupportedArchs,
+			r.Fun.Sandbox, node.LocalNode.Arch, node.LocalNode.Firecracker)
 		return false
 	}
 

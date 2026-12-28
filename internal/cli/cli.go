@@ -95,7 +95,7 @@ var compInvokeCmd = &cobra.Command{
 	Run:   invokeWorkflow,
 }
 
-var compName, funcName, runtime, handler, customImage, src, jsonSrc string
+var compName, funcName, runtime, handler, customImage, sandbox, src, jsonSrc string
 var qosClass int64
 var requestId string
 var memory int64
@@ -136,6 +136,7 @@ func Init() {
 	createCmd.Flags().Float64VarP(&cpuDemand, "cpu", "", 0.0, "estimated CPU demand for the function (1.0 = 1 core)")
 	createCmd.Flags().StringVarP(&src, "src", "", "", "source for the function (single file, directory or TAR archive) (not necessary for runtime==custom)")
 	createCmd.Flags().StringVarP(&customImage, "custom_image", "", "", "custom container image (only if runtime == 'custom')")
+	createCmd.Flags().StringVarP(&sandbox, "sandbox", "", "", "what isolates the instances of the function: docker (default) or firecracker")
 	createCmd.Flags().StringSliceVarP(&inputs, "input", "i", nil, "Input parameter: <name>:<type>")
 	createCmd.Flags().StringSliceVarP(&outputs, "output", "o", nil, "Output specification: <name>:<type>")
 
@@ -378,6 +379,7 @@ func create(cmd *cobra.Command, args []string) {
 		CPUDemand:       cpuDemand,
 		TarFunctionCode: encoded,
 		CustomImage:     customImage,
+		Sandbox:         sandbox,
 		Signature:       sig,
 	}
 	requestBody, err := json.Marshal(request)

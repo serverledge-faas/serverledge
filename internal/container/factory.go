@@ -1,8 +1,10 @@
 package container
 
 import (
+	"fmt"
 	"io"
 
+	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/instrument"
 )
 
@@ -57,4 +59,32 @@ func GetFactory() Factory {
 // one in tests).
 func SetFactory(f Factory) {
 	cf = f
+}
+
+// fcFactory is the factory for functions that run in Firecracker microVMs, or
+// nil if this node does not support them.
+var fcFactory Factory
+
+// SetFirecrackerFactory replaces the factory for microVMs (e.g., in tests).
+func SetFirecrackerFactory(f Factory) {
+	fcFactory = f
+}
+
+// factoryFor returns the factory for the containers of a function.
+func factoryFor(f *function.Function) (Factory, error) {
+	if !f.NeedsFirecracker() {
+		return cf, nil
+	}
+	if fcFactory == nil {
+		return nil, fmt.Errorf("function %s needs Firecracker, which is not enabled on this node", f.Name)
+	}
+	return fcFactory, nil
+}
+
+// factoryOf returns the factory that created a container.
+func factoryOf(id ContainerID) Factory {
+	if fcFactory != nil && isMicroVM(id) {
+		return fcFactory
+	}
+	return cf
 }

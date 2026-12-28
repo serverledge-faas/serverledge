@@ -27,13 +27,17 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 	if err != nil {
 		return nil, err
 	}
+	factory, err := factoryFor(f)
+	if err != nil {
+		return nil, err
+	}
 	if forceImagePull {
-		err := cf.PullImage(image)
+		err := factory.PullImage(image)
 		if err != nil {
 			return nil, err
 		}
 	}
-	cont, err := newContainer(image, f.TarFunctionCode, &ContainerOptions{
+	cont, err := newContainer(factory, image, f.TarFunctionCode, &ContainerOptions{
 		MemoryMB: f.MemoryMB,
 		CPUQuota: f.CPUDemand,
 	})
@@ -64,7 +68,7 @@ func getImageForFunction(fun *function.Function) (string, error) {
 }
 
 // CreateContainer creates and starts a new container.
-func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, error) {
+func newContainer(cf Factory, image, codeTar string, opts *ContainerOptions) (*Container, error) {
 	var timing *instrument.CreationTiming
 	if instrument.Enabled() {
 		timing = &instrument.CreationTiming{Start: instrument.Now()}
@@ -72,7 +76,7 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 	t0 := time.Now()
 
 	span := instrument.StartOp("create", "")
-	contID, err := cf.Create(image, opts) // cf = container factory
+	contID, err := cf.Create(image, opts)
 	createDur := span.EndFor(contID, err)
 	if err != nil {
 		log.Printf("Failed container creation\n")
@@ -136,7 +140,7 @@ func newContainer(image, codeTar string, opts *ContainerOptions) (*Container, er
 
 	// The container is ready when its executor accepts connections.
 	span = instrument.StartOp("ready", contID)
-	err = readinessProbe(executorAddress(ipAddr))
+	err = waitUntilReady(cf, contID, executorAddress(ipAddr))
 	readyDur := span.End(err)
 	if err != nil {
 		return cleanup(err)
@@ -169,7 +173,7 @@ func ipAddressOf(cont *Container) (string, error) {
 	if cont.IPAddress != "" {
 		return cont.IPAddress, nil
 	}
-	return cf.GetIPAddress(cont.ID)
+	return factoryOf(cont.ID).GetIPAddress(cont.ID)
 }
 
 // Execute interacts with the Executor running in the container to invoke the
@@ -187,7 +191,11 @@ func Execute(cont *Container, req *executor.InvocationRequest) (*executor.Invoca
 	}
 
 	postBody, _ := json.Marshal(req)
-	resp, err := http.Post(fmt.Sprintf("http://%s/invoke", executorAddress(ipAddr)), "application/json", bytes.NewReader(postBody))
+	client := http.DefaultClient
+	if isMicroVM(cont.ID) {
+		client = microVMClient
+	}
+	resp, err := client.Post(fmt.Sprintf("http://%s/invoke", executorAddress(ipAddr)), "application/json", bytes.NewReader(postBody))
 	if err != nil {
 		return nil, 0, fmt.Errorf("request to executor failed: %v", err)
 	}
@@ -223,6 +231,26 @@ func executorAddress(ipAddr string) string {
 // readinessProbe waits until the executor at the given address is ready.
 var readinessProbe = waitForExecutor
 
+// waitUntilReady waits until the executor of a new container is ready. If the
+// factory can tell that the container has stopped, it fails immediately.
+func waitUntilReady(factory Factory, id ContainerID, addr string) error {
+	f, ok := factory.(interface {
+		Exited(ContainerID) <-chan struct{}
+	})
+	if !ok {
+		return readinessProbe(addr)
+	}
+	ready := make(chan error, 1)
+	go func() { ready <- readinessProbe(addr) }()
+	select {
+	case err := <-ready:
+		return err
+	case <-f.Exited(id):
+		output, _ := factory.GetLog(id)
+		return fmt.Errorf("%s stopped before being ready: %s", id, output[max(0, len(output)-1000):])
+	}
+}
+
 // SetReadinessProbe replaces the function used to wait for a new container to
 // be ready (e.g., in tests).
 func SetReadinessProbe(probe func(addr string) error) {
@@ -253,11 +281,11 @@ func waitForExecutor(addr string) error {
 
 func Destroy(id ContainerID) error {
 	span := instrument.StartOp("remove", id)
-	err := cf.Destroy(id)
+	err := factoryOf(id).Destroy(id)
 	span.End(err)
 	return err
 }
 
 func GetLog(id ContainerID) (string, error) {
-	return cf.GetLog(id)
+	return factoryOf(id).GetLog(id)
 }
