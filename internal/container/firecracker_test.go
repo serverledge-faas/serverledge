@@ -150,13 +150,18 @@ func useMicroVMs(t *testing.T) *FirecrackerFactory {
 
 func pythonFunction(t *testing.T, code string) *function.Function {
 	t.Helper()
+	return newFunction(t, "python314", "fun.py", code)
+}
+
+func newFunction(t *testing.T, runtime, file, code string) *function.Function {
+	t.Helper()
 	var b bytes.Buffer
 	w := tar.NewWriter(&b)
-	require.NoError(t, w.WriteHeader(&tar.Header{Name: "fun.py", Mode: 0644, Size: int64(len(code))}))
+	require.NoError(t, w.WriteHeader(&tar.Header{Name: file, Mode: 0644, Size: int64(len(code))}))
 	_, err := w.Write([]byte(code))
 	require.NoError(t, err)
 	require.NoError(t, w.Close())
-	return &function.Function{Name: "fun", Runtime: "python314", Handler: "fun.handler", MemoryMB: 256,
+	return &function.Function{Name: "fun", Runtime: runtime, Handler: "fun.handler", MemoryMB: 256,
 		Sandbox: function.SandboxFirecracker, TarFunctionCode: base64.StdEncoding.EncodeToString(b.Bytes())}
 }
 
@@ -256,4 +261,30 @@ func TestMicroVMInterfacesAreReleased(t *testing.T) {
 		require.NoError(t, Destroy(c.ID))
 	}
 	require.NoError(t, Destroy(createMicroVM(t, f).ID))
+}
+
+// A new microVM may have the address of one that was killed, whose connections
+// (this runtime keeps them open) must not be used again.
+func TestMicroVMAddressIsReused(t *testing.T) {
+	ff := useMicroVMs(t)
+	ff.taps = ff.taps[:1]
+	f := newFunction(t, "nodejs17ng", "fun.js", "module.exports = (params, context) => params['n'] + 1\n")
+	for i := range 3 {
+		cont, err := CreateContainer(f, false) // waits for the previous one to be destroyed
+		require.NoError(t, err)
+		res, _, err := Execute(cont, &executor.InvocationRequest{Handler: "fun", HandlerDir: "/app", Params: map[string]any{"n": i}})
+		if assert.NoError(t, err) {
+			assert.Equal(t, strconv.Itoa(i+1), res.Result)
+		}
+		destroyed := make(chan struct{})
+		go func() { defer close(destroyed); assert.NoError(t, Destroy(cont.ID)) }()
+		require.Eventually(t, func() bool { // as when it is evicted: the destruction has started
+			ff.mu.Lock()
+			defer ff.mu.Unlock()
+			return len(ff.vms) == 0
+		}, time.Second, time.Millisecond)
+		if i == 2 {
+			<-destroyed
+		}
+	}
 }

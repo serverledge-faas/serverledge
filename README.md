@@ -167,6 +167,7 @@ More information [here](./docs/workflows.md)
  - [API reference](./docs/api.md)
  - [Writing functions](./docs/writing-functions.md)
  - [Serverledge Internals: Executor](./docs/executor.md)
+ - [Firecracker microVMs](./docs/firecracker.md)
  - [Metrics](./docs/metrics.md)
 
 ## Related Projects

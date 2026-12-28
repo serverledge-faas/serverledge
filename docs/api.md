@@ -25,6 +25,7 @@
 > | `Handler`         | (yes)    | string  | Function entrypoint in the source package; syntax and semantics depend on the chosen runtime (e.g., `module.function_name`). Not needed if `Runtime` is `custom`
 > | `TarFunctionCode` | (yes)    | string  | Source code package as a base64-encoded TAR archive. Not needed if `Runtime` is `custom`
 > | `CustomImage`     |     | string  | If `Runtime` is `custom`: custom container image to use
+> | `Sandbox`         |     | string  | What isolates the function instances: `docker` (default) or `firecracker` (see [here](./firecracker.md))
 
 
 ##### Responses

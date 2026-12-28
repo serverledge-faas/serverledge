@@ -35,6 +35,13 @@ server:
 | `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `edgecloud`, `cloudonly`, `probabilistic` (see [here](./offloading.md)). |                         | 
 | `scheduler.probabilistic.fallback` | What the `probabilistic` policy does with a request if the action chosen for it is not possible (no room on the node, or no node to offload to): `cloud` (offload it to the remote area), `drop`, or `redraw` (choose again among the other actions). | `cloud` | 
 | `lb.fallback` | What the load balancer does with a request if no node has enough free memory and CPUs for it: `drop` (reply 429, as nodes do) or `forward` (send it to the node with the most free CPUs, which can put it in its queue). | `drop` | 
+| `firecracker.enabled` | Allows the node to run functions in [Firecracker microVMs](./firecracker.md), besides Docker containers (default: `false`). | `true` | 
+| `firecracker.binary` | Path of the Firecracker executable (default: `firecracker`, in the `PATH`). | `/opt/firecracker/firecracker` | 
+| `firecracker.kernel` | Path of the uncompressed kernel of the microVMs (default: `vmlinux` in `firecracker.dir`). | `/opt/firecracker/vmlinux` | 
+| `firecracker.dir` | Directory for the converted images and the state of the microVMs (default: `~/.cache/serverledge/firecracker`). | `/var/lib/serverledge` | 
+| `firecracker.init` | Path of `microvm-init` (default: next to the `serverledge` executable). | `bin/microvm-init` | 
+| `firecracker.tap.prefix` | Prefix of the names of the network interfaces for the microVMs (default: `sledge`). | `sledge` | 
+| `firecracker.dns` | Name servers for the microVMs (default: those of the host). | `8.8.8.8,8.8.4.4` | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 

@@ -240,8 +240,8 @@ func waitUntilReady(factory Factory, id ContainerID, addr string) error {
 	if !ok {
 		return readinessProbe(addr)
 	}
-	ready := make(chan error, 1)
-	go func() { ready <- readinessProbe(addr) }()
+	probe, ready := readinessProbe, make(chan error, 1)
+	go func() { ready <- probe(addr) }()
 	select {
 	case err := <-ready:
 		return err

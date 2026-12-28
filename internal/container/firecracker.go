@@ -56,10 +56,12 @@ type FirecrackerFactory struct {
 	runDir string   // with a directory for each microVM
 	lock   *os.File // held as long as this process uses runDir
 
-	mu        sync.Mutex // protects what follows
-	taps      []*tap     // the least recently used first
-	vms       map[ContainerID]*vm
-	refreshed map[string]bool // images pulled since the node started
+	mu         sync.Mutex // protects what follows
+	taps       []*tap     // the least recently used first
+	destroying int        // microVMs being destroyed, which still have a tap
+	released   *sync.Cond // signals that destroying has decreased
+	vms        map[ContainerID]*vm
+	refreshed  map[string]bool // images pulled since the node started
 }
 
 // A tap is a network interface of the host connected to a microVM.
@@ -106,6 +108,7 @@ func InitFirecrackerFactory() (*FirecrackerFactory, error) {
 		vms:       make(map[ContainerID]*vm),
 		refreshed: make(map[string]bool),
 	}
+	ff.released = sync.NewCond(&ff.mu)
 	if ff.binary, err = exec.LookPath(config.GetString(config.FIRECRACKER_BINARY, "firecracker")); err != nil {
 		return nil, err
 	}
@@ -142,6 +145,11 @@ func InitFirecrackerFactory() (*FirecrackerFactory, error) {
 
 	fcFactory = ff
 	log.Printf("Firecracker enabled, with %d network interfaces for microVMs\n", len(ff.taps))
+	// The scheduler only considers memory and CPUs.
+	if needed := config.GetInt(config.POOL_MEMORY_MB, 1024) / MicroVMMinMemoryMB; len(ff.taps) < needed {
+		log.Printf("WARNING: the memory of the node is enough for %d microVMs, but there are %d network interfaces: "+
+			"without a free one, requests are dropped. Create more with scripts/firecracker-net.sh\n", needed, len(ff.taps))
+	}
 	return ff, nil
 }
 
@@ -303,21 +311,28 @@ func hostNameServers() string {
 }
 
 // acquireTap returns an interface that no microVM is using, not even those of
-// other nodes on this host. It must be called with ff.mu locked.
+// other nodes on this host. If there is none, but some microVMs are being
+// destroyed (e.g., evicted to make room for this one), it waits for them.
+// It must be called with ff.mu locked.
 func (ff *FirecrackerFactory) acquireTap() (*tap, error) {
-	for i, t := range ff.taps {
-		if t.lock != nil {
-			continue
+	for {
+		for i, t := range ff.taps {
+			if t.lock != nil {
+				continue
+			}
+			lock, err := lockFile(t.lockPath, false)
+			if err != nil {
+				continue
+			}
+			t.lock = lock
+			ff.taps = append(slices.Delete(ff.taps, i, i+1), t)
+			return t, nil
 		}
-		lock, err := lockFile(t.lockPath, false)
-		if err != nil {
-			continue
+		if ff.destroying == 0 {
+			return nil, fmt.Errorf("all the %d network interfaces for microVMs are in use", len(ff.taps))
 		}
-		t.lock = lock
-		ff.taps = append(slices.Delete(ff.taps, i, i+1), t)
-		return t, nil
+		ff.released.Wait()
 	}
-	return nil, fmt.Errorf("all the %d network interfaces for microVMs are in use", len(ff.taps))
 }
 
 func (ff *FirecrackerFactory) get(id ContainerID) (*vm, error) {
@@ -485,7 +500,10 @@ func (ff *FirecrackerFactory) Exited(id ContainerID) <-chan struct{} {
 func (ff *FirecrackerFactory) Destroy(id ContainerID) error {
 	ff.mu.Lock()
 	v, ok := ff.vms[id]
-	delete(ff.vms, id)
+	if ok {
+		delete(ff.vms, id)
+		ff.destroying++
+	}
 	ff.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("no microVM %s", id)
@@ -504,6 +522,8 @@ func (ff *FirecrackerFactory) Destroy(id ContainerID) error {
 	defer ff.mu.Unlock()
 	_ = v.tap.lock.Close()
 	v.tap.lock = nil
+	ff.destroying--
+	ff.released.Broadcast()
 	return err
 }
 
