@@ -109,9 +109,29 @@ class Executor(BaseHTTPRequestHandler):
 
 
 
+def limit_threads():
+    """Numerical libraries (e.g., NumPy, PyTorch) start a thread for each CPU of
+    the host, even if the container can use only some of them: they would slow
+    down each other. Must be called before loading the libraries.
+    """
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            quota, period = f.read().split()
+        threads = -(-int(quota) // int(period)) # rounded up
+    except (OSError, ValueError):
+        return # no limit
+    os.environ.setdefault("OMP_NUM_THREADS", str(threads))
+
+
 if __name__ == "__main__":
+    limit_threads()
     webServer = ThreadingSimpleServer((hostName, serverPort), Executor)
     print("Server started http://%s:%s" % (hostName, serverPort))
+
+    # Modules given as arguments are loaded before any request arrives. The
+    # server is already listening: requests received meanwhile will wait.
+    for module in sys.argv[1:]:
+        importlib.import_module(module)
 
     try:
         webServer.serve_forever()

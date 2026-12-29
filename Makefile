@@ -23,6 +23,8 @@ images:  image-python image-nodejs17ng image-base image-go
 image-python:
 	docker build -t $(DOCKERHUB_USER)/serverledge-python314 -f images/python314/Dockerfile .
 	docker build -t $(DOCKERHUB_USER)/serverledge-python312ml -f images/python312ml/Dockerfile .
+	docker build -t $(DOCKERHUB_USER)/serverledge-python314sklearn -f images/python314sklearn/Dockerfile .
+	docker build -t $(DOCKERHUB_USER)/serverledge-python314torch -f images/python314torch/Dockerfile .
 image-base:
 	docker build -t $(DOCKERHUB_USER)/serverledge-base -f images/base-alpine/Dockerfile .
 image-nodejs17ng:
@@ -35,6 +37,8 @@ push-images:
 	docker push $(DOCKERHUB_USER)/serverledge-base
 	docker push $(DOCKERHUB_USER)/serverledge-nodejs17ng
 	docker push $(DOCKERHUB_USER)/serverledge-python312ml
+	docker push $(DOCKERHUB_USER)/serverledge-python314sklearn
+	docker push $(DOCKERHUB_USER)/serverledge-python314torch
 	docker push $(DOCKERHUB_USER)/serverledge-go125
 
 # Runs integration tests (all tests EXCEPT unit tests)
