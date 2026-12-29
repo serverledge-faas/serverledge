@@ -59,10 +59,13 @@ If something is missing, the node does not start. The other options are listed
 - **CPU.** `CPUDemand` is rounded up to get the number of virtual CPUs, and a cgroup
   limits the microVM to the exact value (through `systemd-run`, as a user service if
   Serverledge is not run by root; then, if it is started at boot, its user needs
-  `loginctl enable-linger`). Without a `CPUDemand`, there is one CPU and no other limit.
+  `loginctl enable-linger`). Without a `CPUDemand`, there is one CPU and no other limit,
+  while a container could use all the CPUs of the node.
 - **Memory.** `MemoryMB` is the memory of the microVM, at least 128. It includes the guest
   kernel and all the files written by the function, code included, which can use up to
   half of it. The memory of the Firecracker process itself is not accounted.
+  What is left caches the files of the image: functions that load large libraries (e.g.,
+  with `python312ml`) start faster with more memory than they need in a container.
 - **Network.** Each microVM needs a free interface, but the scheduler only knows about
   memory and CPUs: create at least `container.pool.memory` / 128 interfaces, otherwise
   requests may be dropped (the node warns about it when it starts). Nodes on the same host
