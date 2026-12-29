@@ -7,13 +7,11 @@ import (
 	"io"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/image"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
 	regName "github.com/google/go-containerregistry/pkg/name"
 	regRemote "github.com/google/go-containerregistry/pkg/v1/remote"
@@ -89,32 +87,15 @@ func (cf *DockerFactory) Destroy(contID ContainerID) error {
 	return cf.cli.ContainerRemove(cf.ctx, contID, container.RemoveOptions{Force: true})
 }
 
-var mutex = sync.Mutex{}
-
 func (cf *DockerFactory) HasImage(img string) bool {
-	mutex.Lock()
-	list, err := cf.cli.ImageList(context.TODO(), image.ListOptions{
-		All:        false,
-		Filters:    filters.Args{},
-		SharedSize: false,
-	})
-	mutex.Unlock()
-	if err != nil {
-		fmt.Printf("image list error: %v\n", err)
+	if _, err := cf.cli.ImageInspect(cf.ctx, img); err != nil {
+		if !client.IsErrNotFound(err) {
+			log.Printf("Could not look for image '%s': %v\n", img, err)
+		}
 		return false
 	}
-	for _, summary := range list {
-		if len(summary.RepoTags) > 0 && strings.HasPrefix(summary.RepoTags[0], img) {
-			// We have the img, but we may need to refresh it
-			if config.GetBool(config.FACTORY_REFRESH_IMAGES, false) {
-				if refreshed, ok := refreshedImages[img]; !ok || !refreshed {
-					return false
-				}
-			}
-			return true
-		}
-	}
-	return false
+	// We have the img, but we may need to refresh it
+	return !config.GetBool(config.FACTORY_REFRESH_IMAGES, false) || refreshedImages[img]
 }
 
 func (cf *DockerFactory) PullImage(img string) error {
