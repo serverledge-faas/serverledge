@@ -34,6 +34,7 @@ server:
 | `registry.nearby.count` | Number of nodes of the area, the nearest ones, that requests can be offloaded to. | 2 | 
 | `scheduler.policy`       | Scheduling policy to use. Possible values: `default`, `localonly`, `edgeonly`, `edgecloud`, `cloudonly`, `probabilistic` (see [here](./offloading.md)). |                         | 
 | `scheduler.probabilistic.fallback` | What the `probabilistic` policy does with a request if the action chosen for it is not possible (no room on the node, or no node to offload to): `cloud` (offload it to the remote area), `drop`, or `redraw` (choose again among the other actions). | `cloud` | 
+| `lb.fallback` | What the load balancer does with a request if no node has enough free memory and CPUs for it: `drop` (reply 429, as nodes do) or `forward` (send it to the node with the most free CPUs, which can put it in its queue). | `drop` | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 

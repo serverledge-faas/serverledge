@@ -4,7 +4,6 @@ import (
 	"log"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -78,13 +77,16 @@ func (b *ArchitectureUnawareBalancer) Next(c echo.Context) *middleware.ProxyTarg
 	candidate := b.hashRing.Get(fun)
 
 	if candidate != nil {
-		freeMemoryMB := NodeMetrics.GetFreeMemory(candidate.Name) - fun.MemoryMB
-		// Remove the memory that this function will use (this will then be updated again once the function is executed)
-		freeCpu := NodeMetrics.metrics[candidate.Name].FreeCPU - fun.CPUDemand
-		NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
-
+		// The memory and the CPUs that this request will use, until it completes
+		reserve(c, candidate, fun)
 	}
 	return candidate
+}
+
+func (b *ArchitectureUnawareBalancer) allTargets() []*middleware.ProxyTarget {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]*middleware.ProxyTarget{}, b.hashRing.GetAllTargets()...)
 }
 
 func isInvoke(c echo.Context) bool {
@@ -104,7 +106,7 @@ func (b *ArchitectureUnawareBalancer) AddTarget(t *middleware.ProxyTarget) bool 
 		freeCpu := nodeInfo.TotalCPU - nodeInfo.UsedCPU
 		// Update will update the freeMemory only if the information in nodeInfo is fresher than what we
 		// already have in the NodeMetrics cache.
-		NodeMetrics.Update(t.Name, availableMemoryMb, totalMemoryMb, nodeInfo.LastUpdateTime, freeCpu)
+		NodeMetrics.Update(t.Name, availableMemoryMb, totalMemoryMb, nodeInfo.LastUpdateTime, freeCpu, nodeInfo.TotalCPU)
 	}
 
 	b.hashRing.Add(t)
@@ -117,7 +119,7 @@ func (b *ArchitectureUnawareBalancer) RemoveTarget(name string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	delete(NodeMetrics.metrics, name) // this is no longer needed
+	NodeMetrics.Remove(name) // this is no longer needed
 
 	if b.hashRing.RemoveByName(name) {
 		return true

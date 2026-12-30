@@ -45,11 +45,21 @@ func StartReverseProxy(e *echo.Echo, region string) {
 	balancer, isAware := newBalancer(targets)
 	currentTargets = targets
 
+	e.Use(newProxy(balancer, isAware)...)
+	go updateTargets(balancer, region)
+
+	portNumber := config.GetInt(config.API_PORT, 1323)
+	if err := e.Start(fmt.Sprintf(":%d", portNumber)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		e.Logger.Fatal("shutting down the server")
+	}
+}
+
+func newProxyConfig(balancer middleware.ProxyBalancer, isAware bool) middleware.ProxyConfig {
 	// Custom ProxyConfig to process custom headers and update available memory of each targets after they
 	// executed a function.
 	// These headers are set after the execution of the function on the target node, so the free memory already
 	// includes the memory freed by the function, once it's executed.
-	proxyConfig := middleware.ProxyConfig{
+	return middleware.ProxyConfig{
 		Balancer: balancer,
 
 		// We use ModifyResponse to process these headers
@@ -89,6 +99,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 				}
 			}(bodyBytes, reqPath, nodeArch, reqID)
 
+			releaseFor(res) // before the update: what the node reports does not include this request any more
 			nodeName := res.Header.Get("Serverledge-Node-Name")
 			freeMemStr := res.Header.Get("Serverledge-Free-Mem")
 			freeCpuStr := res.Header.Get("Serverledge-Free-CPU")
@@ -100,7 +111,7 @@ func StartReverseProxy(e *echo.Echo, region string) {
 				timestamp, err3 := strconv.ParseInt(timestampStr, 10, 64)
 
 				if err == nil && err2 == nil && err3 == nil {
-					NodeMetrics.Update(nodeName, freeMem, 0, timestamp, freeCpu)
+					NodeMetrics.Update(nodeName, freeMem, 0, timestamp, freeCpu, 0)
 
 					log.Printf("[LB-Update] Node %s reported %d MB free", nodeName, freeMem)
 				} else {
@@ -119,14 +130,6 @@ func StartReverseProxy(e *echo.Echo, region string) {
 
 			return nil
 		},
-	}
-
-	e.Use(middleware.ProxyWithConfig(proxyConfig))
-	go updateTargets(balancer, region)
-
-	portNumber := config.GetInt(config.API_PORT, 1323)
-	if err := e.Start(fmt.Sprintf(":%d", portNumber)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		e.Logger.Fatal("shutting down the server")
 	}
 }
 
@@ -181,7 +184,7 @@ func updateTargets(balancer middleware.ProxyBalancer, region string) {
 						totalMemory := nodeInfo.TotalMemory
 						availableMemoryMb := nodeInfo.AvailableMemory
 						freeCpu := nodeInfo.TotalCPU - nodeInfo.UsedCPU
-						NodeMetrics.Update(curr.Name, availableMemoryMb, totalMemory, nodeInfo.LastUpdateTime, freeCpu)
+						NodeMetrics.Update(curr.Name, availableMemoryMb, totalMemory, nodeInfo.LastUpdateTime, freeCpu, nodeInfo.TotalCPU)
 					}
 
 				}
@@ -204,7 +207,7 @@ func updateTargets(balancer middleware.ProxyBalancer, region string) {
 					totalMemory := nodeInfo.TotalMemory
 					availableMemoryMb := nodeInfo.AvailableMemory
 					freeCpu := nodeInfo.TotalCPU - nodeInfo.UsedCPU
-					NodeMetrics.Update(curr.Name, availableMemoryMb, totalMemory, nodeInfo.LastUpdateTime, freeCpu)
+					NodeMetrics.Update(curr.Name, availableMemoryMb, totalMemory, nodeInfo.LastUpdateTime, freeCpu, nodeInfo.TotalCPU)
 				}
 			}
 		}

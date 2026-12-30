@@ -65,6 +65,11 @@ const REG_MONITORING_INTERVAL = "registry.monitoring.interval"
 // ArchitectureAwareLb: number of replicas in the HashRing for each physical node
 const REPLICAS = "lb.replicas"
 
+// What the load balancer does with a request if no node has enough free memory and CPUs.
+// Possible values: "drop" (default: reply 429, as nodes do), "forward" (send it to the node with
+// the most free CPUs, which can queue it)
+const LB_FALLBACK = "lb.fallback"
+
 // LoadBalancer refresh interval (in seconds)
 const LB_REFRESH_INTERVAL = "lb.refresh_interval"
 

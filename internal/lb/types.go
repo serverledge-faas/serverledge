@@ -2,6 +2,7 @@ package lb
 
 import (
 	"log"
+	"math"
 	"sync"
 
 	"github.com/labstack/echo/v4/middleware"
@@ -15,7 +16,7 @@ const RR = "RoundRobin"
 
 var AllMemoryAvailable = int64(10_000_000) // A high value to symbolize all memory is free
 
-// MemoryChecker is the function that checks if the node selected has enough memory to execute the function.
+// MemoryChecker is the function that checks if the node selected has enough memory and CPU to execute the function.
 // it is an interface, and it's put in HashRing to make unit-tests possible by mocking it
 type MemoryChecker interface {
 	HasEnoughMemory(target *middleware.ProxyTarget, fun *function.Function) bool
@@ -23,16 +24,17 @@ type MemoryChecker interface {
 
 type DefaultMemoryChecker struct{}
 
+// HasEnoughMemory checks both the memory and the CPUs that are free.
 func (m *DefaultMemoryChecker) HasEnoughMemory(candidate *middleware.ProxyTarget, fun *function.Function) bool {
-	freeMemoryMB := NodeMetrics.GetFreeMemory(candidate.Name)
-	freeCpu := NodeMetrics.metrics[candidate.Name].FreeCPU
-	log.Printf("Candidate has: %d MB free memory. Function needs: %d MB", freeMemoryMB, fun.MemoryMB)
-	return freeMemoryMB >= fun.MemoryMB && freeCpu >= fun.CPUDemand
-
+	freeMemoryMB, freeCPU := NodeMetrics.GetFree(candidate.Name)
+	return freeMemoryMB >= fun.MemoryMB && freeCPU+cpuTolerance >= fun.CPUDemand
 }
 
+// cpuTolerance is for the rounding errors in sums of CPU demands
+const cpuTolerance = 1e-6
+
 var NodeMetrics = &NodeMetricCache{
-	metrics: make(map[string]NodeMetric),
+	metrics: make(map[string]*NodeMetric),
 }
 
 // ArchitectureCacheLB This map will cache the architecture chosen previously to try and maximize the use of warm containers of targets
@@ -40,17 +42,43 @@ var ArchitectureCacheLB = &ArchitectureCache{
 	cache: make(map[string]ArchitectureCacheEntry),
 }
 
+// NodeMetric is what the load balancer knows about the resources of a node: what the
+// requests it sent there and not completed yet need, which it counts, and what other
+// requests use, according to the last report of the node. The reports alone are not
+// enough: they do not include the requests that are still on their way.
 type NodeMetric struct {
-	TotalMemoryMB int64
-	FreeMemoryMB  int64
-	LastUpdate    int64
-	TotalCPU      float64
-	FreeCPU       float64
+	TotalMemoryMB    int64 // 0 until the first report
+	TotalCPU         float64
+	LastUpdate       int64 // of the last report, on the clock of the node
+	reservedMemoryMB int64
+	reservedCPU      float64
+	otherMemoryMB    int64
+	otherCPU         float64
+}
+
+// free returns the memory and the CPUs available. They can be negative.
+func (m *NodeMetric) free() (int64, float64) {
+	if m.TotalMemoryMB == 0 {
+		// This can probably only happen in the first phases of execution of Serverledge; we have the list of neighbors
+		// but we haven't completed yet the first polling round for status information. This means the full system has
+		// already started and there should be enough free resources.
+		// Plus, these are cloud nodes, so the total memory should be sufficient to execute any function.
+		return AllMemoryAvailable, math.Inf(1)
+	}
+	return m.TotalMemoryMB - m.reservedMemoryMB - m.otherMemoryMB, m.TotalCPU - m.reservedCPU - m.otherCPU
 }
 
 type NodeMetricCache struct {
 	mu      sync.RWMutex
-	metrics map[string]NodeMetric
+	metrics map[string]*NodeMetric
+}
+
+// reservation is what a request sent to a node needs, until it completes.
+type reservation struct {
+	node     *NodeMetric
+	memoryMB int64
+	cpu      float64
+	released bool
 }
 
 type ArchitectureCacheEntry struct {
@@ -63,41 +91,87 @@ type ArchitectureCache struct {
 	cache map[string]ArchitectureCacheEntry
 }
 
-// Update info about memory of a specific node. If totalMemMB = 0, then we keep the previous value.
-func (c *NodeMetricCache) Update(nodeName string, freeMemMB int64, totalMemMB int64, updateTime int64, freeCpu float64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	curr, ok := c.metrics[nodeName]
-	if ok && (updateTime < curr.LastUpdate) {
-		return // if this branch is taken, we do not update. The info we already have is "fresher" than the one we received now
+// get returns the metrics of a node, new ones if there are none. c.mu must be locked.
+func (c *NodeMetricCache) get(nodeName string) *NodeMetric {
+	m, ok := c.metrics[nodeName]
+	if !ok {
+		m = &NodeMetric{}
+		c.metrics[nodeName] = m
 	}
-
-	if totalMemMB == 0 && ok {
-		totalMemMB = curr.TotalMemoryMB
-	}
-
-	c.metrics[nodeName] = NodeMetric{
-		TotalMemoryMB: totalMemMB,
-		FreeMemoryMB:  freeMemMB,
-		LastUpdate:    updateTime,
-		FreeCPU:       freeCpu,
-	}
+	return m
 }
 
-func (c *NodeMetricCache) GetFreeMemory(nodeName string) int64 {
+// Update info about the resources of a specific node, with what it reported at updateTime. If totalMemMB = 0, then we
+// keep the previous totals.
+func (c *NodeMetricCache) Update(nodeName string, freeMemMB int64, totalMemMB int64, updateTime int64, freeCpu float64, totalCpu float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.get(nodeName)
+	if updateTime < m.LastUpdate {
+		return // if this branch is taken, we do not update. The info we already have is "fresher" than the one we received now
+	}
+	if totalMemMB > 0 {
+		m.TotalMemoryMB, m.TotalCPU = totalMemMB, totalCpu
+	}
+	if m.TotalMemoryMB == 0 {
+		return // what is free says nothing yet
+	}
+	otherMemoryMB := max(0, m.TotalMemoryMB-freeMemMB-m.reservedMemoryMB)
+	otherCPU := max(0, m.TotalCPU-freeCpu-m.reservedCPU)
+	if updateTime == m.LastUpdate {
+		// The reports of the same second can arrive in any order, and an older one still includes requests that
+		// completed later: the lowest use is the closest to the truth.
+		otherMemoryMB, otherCPU = min(otherMemoryMB, m.otherMemoryMB), min(otherCPU, m.otherCPU)
+	}
+	m.LastUpdate, m.otherMemoryMB, m.otherCPU = updateTime, otherMemoryMB, otherCPU
+}
+
+// GetFree returns the memory and the CPUs of a node that are available.
+func (c *NodeMetricCache) GetFree(nodeName string) (int64, float64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	val, ok := c.metrics[nodeName]
+	m, ok := c.metrics[nodeName]
 	if !ok {
-		// This can probably only happen in the first phases of execution of Serverledge; we have the list of neighbors
-		// but we haven't completed yet the first polling round for status information. This means the full system has
-		// already started and there should be enough free memory.
-		// Plus, these are cloud nodes, so the total memory should be sufficient to execute any function.
-		return AllMemoryAvailable
+		m = &NodeMetric{}
 	}
+	return m.free()
+}
 
-	return val.FreeMemoryMB
+// IsLargeEnough reports whether a node can run fun when it is idle, as far as known.
+func (c *NodeMetricCache) IsLargeEnough(nodeName string, fun *function.Function) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	m, ok := c.metrics[nodeName]
+	return !ok || m.TotalMemoryMB == 0 || (m.TotalMemoryMB >= fun.MemoryMB && m.TotalCPU+cpuTolerance >= fun.CPUDemand)
+}
+
+// Remove forgets a node.
+func (c *NodeMetricCache) Remove(nodeName string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.metrics, nodeName)
+}
+
+// Reserve counts a request for fun among those running on a node, until Release.
+func (c *NodeMetricCache) Reserve(nodeName string, fun *function.Function) *reservation {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := &reservation{node: c.get(nodeName), memoryMB: fun.MemoryMB, cpu: fun.CPUDemand}
+	r.node.reservedMemoryMB += r.memoryMB
+	r.node.reservedCPU += r.cpu
+	return r
+}
+
+// Release can be called more than once, and with nil.
+func (c *NodeMetricCache) Release(r *reservation) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r == nil || r.released {
+		return
+	}
+	r.released = true
+	r.node.reservedMemoryMB -= r.memoryMB
+	r.node.reservedCPU -= r.cpu
 }
 
 // Calculate the avg utilization of each architecture
@@ -126,11 +200,16 @@ func (b *ArchitectureAwareBalancer) calculateSystemContext() *mab.Context {
 
 			NodeMetrics.mu.RLock() // Assumo tu abbia reso pubblico il mutex o aggiunto un metodo Getter completo
 			metric, ok := NodeMetrics.metrics[node.Name]
+			var free, total int64
+			if ok {
+				free, _ = metric.free()
+				total = metric.TotalMemoryMB
+			}
 			NodeMetrics.mu.RUnlock()
 
-			if ok && metric.TotalMemoryMB > 0 {
-				totalFree += metric.FreeMemoryMB
-				totalCap += metric.TotalMemoryMB
+			if total > 0 {
+				totalFree += free
+				totalCap += total
 			} else {
 				log.Printf("[AALB] Node %s has a TotalMemoryMB attribute = 0. It wasn't initialized correctly?\n", node.Name)
 				panic(0) // it should never happen

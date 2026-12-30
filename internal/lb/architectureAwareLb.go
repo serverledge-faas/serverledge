@@ -136,13 +136,16 @@ func (b *ArchitectureAwareBalancer) Next(c echo.Context) *middleware.ProxyTarget
 		}
 	}
 	if candidate != nil {
-		freeMemoryMB := NodeMetrics.GetFreeMemory(candidate.Name) - fun.MemoryMB
-		// Remove the memory that this function will use (this will then be updated again once the function is executed)
-		freeCpu := NodeMetrics.metrics[candidate.Name].FreeCPU - fun.CPUDemand
-		NodeMetrics.Update(candidate.Name, freeMemoryMB, 0, time.Now().Unix(), freeCpu)
-
+		// The memory and the CPUs that this request will use, until it completes
+		reserve(c, candidate, fun)
 	}
 	return candidate
+}
+
+func (b *ArchitectureAwareBalancer) allTargets() []*middleware.ProxyTarget {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append(append([]*middleware.ProxyTarget{}, b.armRing.GetAllTargets()...), b.x86Ring.GetAllTargets()...)
 }
 
 // extractFunctionName retrieves the function's name by parsing the request's URL.
@@ -247,7 +250,7 @@ func (b *ArchitectureAwareBalancer) AddTarget(t *middleware.ProxyTarget) bool {
 		freeCpu := nodeInfo.TotalCPU - nodeInfo.UsedCPU
 		// Update will update the freeMemory only if the information in nodeInfo is fresher than what we
 		// already have in the NodeMetrics cache.
-		NodeMetrics.Update(t.Name, availMemoryMb, totalMemoryMb, nodeInfo.LastUpdateTime, freeCpu)
+		NodeMetrics.Update(t.Name, availMemoryMb, totalMemoryMb, nodeInfo.LastUpdateTime, freeCpu, nodeInfo.TotalCPU)
 	}
 	// Decide if target belongs to ARM or x86
 	if t.Meta["arch"] == container.ARM {
@@ -264,7 +267,7 @@ func (b *ArchitectureAwareBalancer) RemoveTarget(name string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	delete(NodeMetrics.metrics, name) // this is no longer needed
+	NodeMetrics.Remove(name) // this is no longer needed
 
 	if b.armRing.RemoveByName(name) {
 		return true
