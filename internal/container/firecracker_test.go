@@ -142,6 +142,10 @@ func useMicroVMs(t *testing.T) *FirecrackerFactory {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		assert.Empty(t, ff.vms, "microVMs left")
+		if ff.snapshots != nil {
+			ff.snapshots.saving.Wait()
+			ff.DeleteSnapshots("fun")
+		}
 		_ = os.RemoveAll(ff.runDir)
 		_ = ff.lock.Close()
 	})

@@ -42,6 +42,8 @@ server:
 | `firecracker.init` | Path of `microvm-init` (default: next to the `serverledge` executable). | `bin/microvm-init` | 
 | `firecracker.tap.prefix` | Prefix of the names of the network interfaces for the microVMs (default: `sledge`). | `sledge` | 
 | `firecracker.dns` | Name servers for the microVMs (default: those of the host). | `8.8.8.8,8.8.4.4` | 
+| `firecracker.snapshots.enabled` | Starts the microVMs from [snapshots](./firecracker.md#snapshots), except those of the functions that exclude it (default: `false`). | `true` | 
+| `firecracker.snapshots.max_size` | Disk space (in MB) for all the snapshots of the node together (default: 10240). | `10240` | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 

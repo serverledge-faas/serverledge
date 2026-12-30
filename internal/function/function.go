@@ -29,6 +29,9 @@ type Function struct {
 	// Sandbox is what isolates the instances of the function: SandboxDocker
 	// (also if empty) or SandboxFirecracker.
 	Sandbox string `json:",omitempty"`
+	// NoSnapshot excludes the function from the snapshots of microVMs: each
+	// of its instances boots and loads the code. Ignored with Docker.
+	NoSnapshot bool `json:",omitempty"`
 	// Version identifies the definition of the function: it is set when the
 	// function is created or updated (Unix time in nanoseconds), so that
 	// containers running an older definition can be recognized.
@@ -177,6 +180,7 @@ func (f *Function) Equals(f2 *Function) bool {
 		f.Handler == f2.Handler &&
 		f.MemoryMB == f2.MemoryMB &&
 		f.NeedsFirecracker() == f2.NeedsFirecracker() &&
+		f.NoSnapshot == f2.NoSnapshot &&
 		f.TarFunctionCode == f2.TarFunctionCode)
 }
 

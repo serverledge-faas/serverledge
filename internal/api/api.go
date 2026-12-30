@@ -270,6 +270,7 @@ func CreateOrUpdateFunction(c echo.Context) error {
 		// terminate any warm container after the update, and do not reuse
 		// the busy ones (they run the old code)
 		node.InvalidateContainersFor(f.Name, f.Version)
+		container.DeleteSnapshots(f.Name)
 	}
 
 	response := struct{ Created string }{f.Name}
@@ -300,6 +301,7 @@ func DeleteFunction(c echo.Context) error {
 
 	// Delete local warm containers, and do not reuse the busy ones
 	node.InvalidateContainersFor(f.Name, time.Now().UnixNano())
+	container.DeleteSnapshots(f.Name)
 
 	response := struct{ Deleted string }{f.Name}
 	return c.JSON(http.StatusOK, response)

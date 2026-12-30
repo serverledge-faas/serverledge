@@ -52,8 +52,16 @@ func run() error {
 	if err := setupRoot(); err != nil {
 		return err
 	}
-	if err := setupNames(os.Getenv(microvm.DNSVariable)); err != nil {
+	hostname, err := os.Hostname()
+	if err != nil {
 		return err
+	}
+	if err := setupNames(hostname, os.Getenv(microvm.DNSVariable)); err != nil {
+		return err
+	}
+	if err := serveIdentity(); err != nil {
+		// only needed for snapshots: the host will notice
+		fmt.Printf("microvm-init: no vsock: %v\n", err)
 	}
 	if err := copyCode(); err != nil {
 		return fmt.Errorf("could not copy the code: %w", err)
@@ -132,11 +140,7 @@ func setupRoot() error {
 
 // setupNames writes the files that a container runtime would provide for the
 // resolution of names.
-func setupNames(dns string) error {
-	hostname, err := os.Hostname()
-	if err != nil {
-		return err
-	}
+func setupNames(hostname, dns string) error {
 	var resolv strings.Builder
 	for _, server := range strings.Split(dns, ",") {
 		if server != "" {

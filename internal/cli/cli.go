@@ -96,6 +96,7 @@ var compInvokeCmd = &cobra.Command{
 }
 
 var compName, funcName, runtime, handler, customImage, sandbox, src, jsonSrc string
+var noSnapshot bool
 var qosClass int64
 var requestId string
 var memory int64
@@ -137,6 +138,7 @@ func Init() {
 	createCmd.Flags().StringVarP(&src, "src", "", "", "source for the function (single file, directory or TAR archive) (not necessary for runtime==custom)")
 	createCmd.Flags().StringVarP(&customImage, "custom_image", "", "", "custom container image (only if runtime == 'custom')")
 	createCmd.Flags().StringVarP(&sandbox, "sandbox", "", "", "what isolates the instances of the function: docker (default) or firecracker")
+	createCmd.Flags().BoolVarP(&noSnapshot, "no-snapshot", "", false, "never start the function from a snapshot (only for the firecracker sandbox)")
 	createCmd.Flags().StringSliceVarP(&inputs, "input", "i", nil, "Input parameter: <name>:<type>")
 	createCmd.Flags().StringSliceVarP(&outputs, "output", "o", nil, "Output specification: <name>:<type>")
 
@@ -380,6 +382,7 @@ func create(cmd *cobra.Command, args []string) {
 		TarFunctionCode: encoded,
 		CustomImage:     customImage,
 		Sandbox:         sandbox,
+		NoSnapshot:      noSnapshot,
 		Signature:       sig,
 	}
 	requestBody, err := json.Marshal(request)

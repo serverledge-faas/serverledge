@@ -6,6 +6,7 @@ import os
 import sys
 import importlib
 import json
+import random
 
 hostName = "0.0.0.0"
 serverPort = 8080
@@ -43,14 +44,50 @@ class CaptureOutput:
         return self._stderr_output
 
 
+must_reseed = False
+
+def reseed():
+    """All the microVMs restored from a snapshot start with the same state: give
+    each of them different random numbers.
+    """
+    random.seed()
+    if "numpy.random" in sys.modules:
+        sys.modules["numpy.random"].seed()
+    if "ssl" in sys.modules:
+        sys.modules["ssl"].RAND_add(os.urandom(32), 32.0)
+
+
 class ThreadingSimpleServer(ThreadingMixIn, HTTPServer):
     pass
 
 class Executor(BaseHTTPRequestHandler):
+    def load(self, request):
+        """Loads the function without running it. Serverledge asks for it before
+        taking a snapshot of a microVM.
+        """
+        global must_reseed
+        handler_dir = request["HandlerDir"]
+        if not handler_dir in added_dirs:
+            sys.path.insert(1, handler_dir)
+            added_dirs[handler_dir] = True
+        try:
+            importlib.import_module(os.path.splitext(request["Handler"])[0])
+        except Exception as e:
+            print(e, file=sys.stderr)
+            self.send_error(500)
+            return
+        must_reseed = True
+        self.send_response(200)
+        self.end_headers()
+
     def do_POST(self):
         content_length = int(self.headers['Content-Length'])
         post_data = self.rfile.read(content_length)
         request = json.loads(post_data.decode('utf-8'))
+
+        if self.path == "/load":
+            self.load(request)
+            return
 
         if not "invoke" in self.path:
             self.send_response(404)
@@ -59,6 +96,11 @@ class Executor(BaseHTTPRequestHandler):
 
         handler = request["Handler"]
         handler_dir = request["HandlerDir"]
+
+        global must_reseed
+        if must_reseed:
+            reseed()
+            must_reseed = False
 
         try:
             params = request["Params"]

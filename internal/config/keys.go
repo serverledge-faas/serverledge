@@ -36,6 +36,13 @@ const FIRECRACKER_TAP_PREFIX = "firecracker.tap.prefix"
 // those of the host)
 const FIRECRACKER_DNS = "firecracker.dns"
 
+// Starts the microVMs of a function from a snapshot, taken at its first cold
+// start on the node (default: false)
+const FIRECRACKER_SNAPSHOTS_ENABLED = "firecracker.snapshots.enabled"
+
+// Disk space for all the snapshots together, in MB (default: 10240)
+const FIRECRACKER_SNAPSHOTS_MAX_SIZE = "firecracker.snapshots.max_size"
+
 // Amount of memory available for the container pool (in MB)
 const POOL_MEMORY_MB = "container.pool.memory"
 

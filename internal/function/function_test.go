@@ -66,3 +66,9 @@ func TestEqualsSandbox(t *testing.T) {
 		t.Error("functions with different sandboxes are equal")
 	}
 }
+
+func TestEqualsNoSnapshot(t *testing.T) {
+	if (&Function{Name: "f"}).Equals(&Function{Name: "f", NoSnapshot: true}) {
+		t.Error("excluding a function from snapshots does not change it")
+	}
+}

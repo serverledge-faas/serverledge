@@ -27,6 +27,32 @@ type ContainerOptions struct {
 	Env      []string
 	MemoryMB int64
 	CPUQuota float64
+	Snapshot *SnapshotOptions // nil if the function must not use snapshots
+}
+
+// SnapshotOptions is what a snapshotter needs to know of the function.
+type SnapshotOptions struct {
+	Function string // name
+	Handler  string
+	When     SnapshotSupport // not NoSnapshots
+}
+
+// A snapshotter is a Factory that can take snapshots of its containers. New
+// containers of the same function are then started from them (by Start).
+type snapshotter interface {
+	// TakeSnapshot takes a snapshot of a container that is ready and has not
+	// received any request, if useful. An error means that the container
+	// cannot be used any more.
+	TakeSnapshot(ContainerID) error
+	// DeleteSnapshots deletes the snapshots of a function.
+	DeleteSnapshots(function string)
+}
+
+// DeleteSnapshots deletes the snapshots of a function on this node, if any.
+func DeleteSnapshots(function string) {
+	if s, ok := fcFactory.(snapshotter); ok {
+		s.DeleteSnapshots(function)
+	}
 }
 
 type ContainerID = string

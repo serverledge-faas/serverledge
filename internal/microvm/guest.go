@@ -21,7 +21,25 @@ const (
 	// the name servers. The kernel passes the parameters it does not know to
 	// init, as environment variables.
 	DNSVariable = "SERVERLEDGE_DNS"
+
+	// IdentityPort is the vsock port where init waits for an Identity: one line
+	// of JSON, to which it answers with a line that contains IdentityOK or an
+	// error.
+	IdentityPort = 1024
+	IdentityOK   = "OK"
 )
+
+// Identity is what distinguishes a microVM from the others restored from the
+// same snapshot.
+type Identity struct {
+	Time     int64 // Unix time in nanoseconds: the clock stops in a snapshot
+	Address  string
+	Netmask  string
+	Gateway  string
+	MAC      string
+	Hostname string
+	DNS      string // see DNSVariable
+}
 
 // GuestConfig is how to run the container image a root filesystem was made from.
 type GuestConfig struct {

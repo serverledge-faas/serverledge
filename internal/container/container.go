@@ -37,10 +37,18 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 			return nil, err
 		}
 	}
-	cont, err := newContainer(factory, image, f.TarFunctionCode, &ContainerOptions{
+	opts := &ContainerOptions{
 		MemoryMB: f.MemoryMB,
 		CPUQuota: f.CPUDemand,
-	})
+	}
+	if s, ok := factory.(snapshotter); ok {
+		if f.NoSnapshot {
+			s.DeleteSnapshots(f.Name) // it may have been excluded on another node
+		} else if when := RuntimeToInfo[f.Runtime].Snapshots; when != NoSnapshots {
+			opts.Snapshot = &SnapshotOptions{Function: f.Name, Handler: f.Handler, When: when}
+		}
+	}
+	cont, err := newContainer(factory, image, f.TarFunctionCode, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +152,15 @@ func newContainer(cf Factory, image, codeTar string, opts *ContainerOptions) (*C
 	readyDur := span.End(err)
 	if err != nil {
 		return cleanup(err)
+	}
+
+	if s, ok := cf.(snapshotter); ok && opts.Snapshot != nil {
+		span = instrument.StartOp("snapshot", contID)
+		err = s.TakeSnapshot(contID)
+		span.End(err)
+		if err != nil {
+			return cleanup(err)
+		}
 	}
 
 	if timing != nil {

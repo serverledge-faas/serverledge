@@ -56,6 +56,8 @@ type FirecrackerFactory struct {
 	runDir string   // with a directory for each microVM
 	lock   *os.File // held as long as this process uses runDir
 
+	snapshots *snapshotStore // nil if not enabled
+
 	mu         sync.Mutex // protects what follows
 	taps       []*tap     // the least recently used first
 	destroying int        // microVMs being destroyed, which still have a tap
@@ -79,6 +81,10 @@ type vm struct {
 	hasCode bool
 	opts    ContainerOptions
 	tap     *tap
+	// snapshot is the name of the snapshot for microVMs like this one; empty
+	// if they cannot have one, or this microVM comes from it.
+	snapshot string
+
 	process *os.Process   // nil if not started
 	exited  chan struct{} // closed when the process exits
 }
@@ -141,6 +147,14 @@ func InitFirecrackerFactory() (*FirecrackerFactory, error) {
 	}
 	if err := ff.initRunDir(filepath.Join(dir, "run")); err != nil {
 		return nil, err
+	}
+
+	if config.GetBool(config.FIRECRACKER_SNAPSHOTS_ENABLED, false) {
+		maxSize := int64(config.GetInt(config.FIRECRACKER_SNAPSHOTS_MAX_SIZE, 10240)) << 20
+		ff.snapshots, err = newSnapshotStore(filepath.Join(dir, "snapshots"), filepath.Join(ff.runDir, "snapshots"), maxSize, ff.binary, ff.kernel)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	fcFactory = ff
@@ -230,8 +244,9 @@ func killLeftovers(dir string) {
 			continue
 		}
 		// the PID may belong to another process by now
+		id := filepath.Base(filepath.Dir(pidFile))
 		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-		if err != nil || !strings.Contains(string(cmdline), filepath.Dir(pidFile)) {
+		if err != nil || !strings.Contains(string(cmdline), id) {
 			continue
 		}
 		log.Printf("Killing a microVM left running (PID: %d)\n", pid)
@@ -361,7 +376,7 @@ func (ff *FirecrackerFactory) Create(image string, opts *ContainerOptions) (Cont
 	}
 
 	id := microVMPrefix + strings.ToLower(shortuuid.New())
-	v := &vm{dir: filepath.Join(ff.runDir, id), rootfs: rootfs, opts: *opts, exited: make(chan struct{})}
+	v := &vm{dir: filepath.Join(ff.runDir, id), rootfs: rootfs, opts: *opts}
 	if err := os.Mkdir(v.dir, 0700); err != nil {
 		return "", err
 	}
@@ -398,8 +413,18 @@ func (ff *FirecrackerFactory) CopyToContainer(id ContainerID, content io.Reader,
 	return errors.Join(err, f.Close())
 }
 
-func (v *vm) codePath() string    { return filepath.Join(v.dir, "code.tar") }
+// Files in the directory of a microVM. Firecracker runs there, and is given only
+// their names: the path is not the same for the microVMs restored from a snapshot.
+const (
+	codeFile    = "code.tar"
+	apiSocket   = "api.sock"
+	vsockSocket = "vsock.sock"
+)
+
+func (v *vm) codePath() string    { return filepath.Join(v.dir, codeFile) }
 func (v *vm) consolePath() string { return filepath.Join(v.dir, "console.log") }
+
+func hostnameOf(id ContainerID) string { return id[:min(len(id), 12)] }
 
 // microVMConfig is the content of the configuration file of Firecracker.
 func (ff *FirecrackerFactory) microVMConfig(id ContainerID, v *vm) map[string]any {
@@ -408,14 +433,13 @@ func (ff *FirecrackerFactory) microVMConfig(id ContainerID, v *vm) map[string]an
 	}
 	drives := []map[string]any{drive("rootfs", v.rootfs, true)}
 	if v.hasCode {
-		drives = append(drives, drive("code", v.codePath(), false))
+		drives = append(drives, drive("code", codeFile, false))
 	}
-	hostname := id[:min(len(id), 12)]
 	// Looking for a keyboard (i8042) would take half a second.
 	bootArgs := fmt.Sprintf("console=ttyS0 quiet reboot=k panic=1 i8042.nokbd i8042.noaux i8042.nopnp i8042.nomux "+
 		"rootfstype=squashfs init=%s ip=%s::%s:%s:%s:eth0:off %s=%s", microvm.InitPath,
-		v.tap.guest, v.tap.host, net.IP(v.tap.mask), hostname, microvm.DNSVariable, ff.dns)
-	return map[string]any{
+		v.tap.guest, v.tap.host, net.IP(v.tap.mask), hostnameOf(id), microvm.DNSVariable, ff.dns)
+	conf := map[string]any{
 		"boot-source": map[string]any{"kernel_image_path": ff.kernel, "boot_args": bootArgs},
 		"drives":      drives,
 		"machine-config": map[string]any{
@@ -426,6 +450,10 @@ func (ff *FirecrackerFactory) microVMConfig(id ContainerID, v *vm) map[string]an
 			{"iface_id": "eth0", "guest_mac": v.tap.mac(), "host_dev_name": v.tap.name},
 		},
 	}
+	if v.snapshot != "" {
+		conf["vsock"] = map[string]any{"guest_cid": 3, "uds_path": vsockSocket}
+	}
+	return conf
 }
 
 // vCPUs returns how many CPUs a microVM needs to use up to quota CPUs.
@@ -434,12 +462,13 @@ func vCPUs(quota float64) int {
 }
 
 // scopeCommand returns the beginning of a command that runs a process with a
-// limit on the CPU it uses, which does not need any privilege.
-func scopeCommand(id ContainerID, quota float64) []string {
+// limit on the CPU it uses, which does not need any privilege. The name of its
+// systemd unit is optional.
+func scopeCommand(unit string, quota float64) []string {
 	cmd := []string{"systemd-run", "--scope", "--quiet", "--collect",
 		"-p", fmt.Sprintf("CPUQuota=%.2f%%", quota*100), "-p", "CPUQuotaPeriodSec=" + cpuQuotaPeriod}
-	if id != "" {
-		cmd = append(cmd, "--unit=serverledge-"+id)
+	if unit != "" {
+		cmd = append(cmd, "--unit="+unit)
 	}
 	if os.Geteuid() != 0 {
 		cmd = append(cmd, "--user")
@@ -447,12 +476,38 @@ func scopeCommand(id ContainerID, quota float64) []string {
 	return append(cmd, "--")
 }
 
-// Start boots the microVM.
+// Start starts the microVM: from a snapshot, if there is one, or by booting it.
 func (ff *FirecrackerFactory) Start(id ContainerID) error {
 	v, err := ff.get(id)
 	if err != nil {
 		return err
 	}
+	if ff.snapshots != nil && v.opts.Snapshot != nil {
+		code := ""
+		if v.hasCode {
+			code = v.codePath()
+		}
+		name, err := ff.snapshots.name(&v.opts, v.rootfs, code)
+		if err != nil {
+			return err
+		}
+		found, err := ff.restore(id, v, name)
+		if found && err == nil {
+			return nil
+		} else if err != nil {
+			log.Printf("Could not restore snapshot %s, booting instead: %v\n", name, err)
+			ff.snapshots.failed(name)
+			v.kill(id)
+			for _, socket := range []string{apiSocket, vsockSocket} {
+				_ = os.Remove(filepath.Join(v.dir, socket))
+			}
+		}
+		v.snapshot = name
+	}
+	return ff.boot(id, v)
+}
+
+func (ff *FirecrackerFactory) boot(id ContainerID, v *vm) error {
 	conf, err := json.Marshal(ff.microVMConfig(id, v))
 	if err != nil {
 		return err
@@ -461,17 +516,28 @@ func (ff *FirecrackerFactory) Start(id ContainerID) error {
 	if err := os.WriteFile(configPath, conf, 0600); err != nil {
 		return err
 	}
+	api := []string{"--no-api"}
+	if v.snapshot != "" {
+		api = []string{"--api-sock", apiSocket}
+	}
+	return ff.launch(id, v, "serverledge-"+id, append(api, "--config-file", configPath)...)
+}
+
+// launch starts Firecracker with the given arguments, besides the usual ones.
+// The systemd unit must have a new name.
+func (ff *FirecrackerFactory) launch(id ContainerID, v *vm, unit string, extraArgs ...string) error {
 	console, err := os.Create(v.consolePath())
 	if err != nil {
 		return err
 	}
 	defer console.Close() // the process has its own copy
 
-	args := []string{ff.binary, "--id", id, "--no-api", "--enable-pci", "--level", "Warn", "--config-file", configPath}
+	args := append([]string{ff.binary, "--id", id, "--enable-pci", "--level", "Warn"}, extraArgs...)
 	if v.opts.CPUQuota > 0 {
-		args = append(scopeCommand(id, v.opts.CPUQuota), args...)
+		args = append(scopeCommand(unit, v.opts.CPUQuota), args...)
 	}
 	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = v.dir
 	cmd.Stdout, cmd.Stderr = console, console
 	// Ctrl-C on the node must not reach the microVMs
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -479,12 +545,25 @@ func (ff *FirecrackerFactory) Start(id ContainerID) error {
 		return err
 	}
 	// systemd-run replaces itself with Firecracker: the PID does not change
-	v.process = cmd.Process
+	exited := make(chan struct{})
+	v.process, v.exited = cmd.Process, exited
 	go func() {
 		_ = cmd.Wait()
-		close(v.exited)
+		close(exited)
 	}()
 	return os.WriteFile(filepath.Join(v.dir, "pid"), []byte(strconv.Itoa(cmd.Process.Pid)), 0600)
+}
+
+// kill kills the process of the microVM, if any, and waits for its end.
+func (v *vm) kill(id ContainerID) {
+	if v.process == nil {
+		return
+	}
+	if err := v.process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		log.Printf("Could not kill microVM %s: %v\n", id, err)
+	}
+	<-v.exited
+	microVMClient.CloseIdleConnections()
 }
 
 // Exited returns a channel that is closed when the microVM stops.
@@ -509,13 +588,7 @@ func (ff *FirecrackerFactory) Destroy(id ContainerID) error {
 		return fmt.Errorf("no microVM %s", id)
 	}
 
-	if v.process != nil {
-		if err := v.process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			log.Printf("Could not kill microVM %s: %v\n", id, err)
-		}
-		<-v.exited
-		microVMClient.CloseIdleConnections()
-	}
+	v.kill(id)
 	err := os.RemoveAll(v.dir)
 
 	ff.mu.Lock()

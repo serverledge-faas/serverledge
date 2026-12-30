@@ -57,4 +57,11 @@ type InvocationResult struct {
 
 - `Output`: function combined std. output and error (if captured)
 
+## Loading a function in advance
 
+The executor of the `python314*` runtimes also accepts `POST` requests to `/load`,
+with the same body: it loads the function, without running it, and answers `200`, or
+`500` if it fails. At the next invocation, it initializes again the random number
+generators. Serverledge sends this request before taking a
+[snapshot](./firecracker.md#snapshots), only to the runtimes with `SnapshotAfterLoad` in
+`internal/container/runtimes.go`.

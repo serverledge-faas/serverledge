@@ -26,6 +26,7 @@
 > | `TarFunctionCode` | (yes)    | string  | Source code package as a base64-encoded TAR archive. Not needed if `Runtime` is `custom`
 > | `CustomImage`     |     | string  | If `Runtime` is `custom`: custom container image to use
 > | `Sandbox`         |     | string  | What isolates the function instances: `docker` (default) or `firecracker` (see [here](./firecracker.md))
+> | `NoSnapshot`      |     | bool    | If `true`, the function never starts from a [snapshot](./firecracker.md#snapshots). Only for `firecracker`
 
 
 ##### Responses

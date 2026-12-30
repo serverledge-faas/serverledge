@@ -24,8 +24,8 @@ You need Linux with KVM (read and write access to `/dev/kvm`), systemd,
    (tested with v1.19.0).
 2. **A guest kernel**, uncompressed, with these features built in (not as modules):
    squashfs with zstd, overlayfs, tmpfs, devtmpfs, virtio block and network devices
-   over PCI, and `CONFIG_IP_PNP`. The kernels of the Firecracker CI, meant for tests,
-   have them: see the [getting started guide](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md).
+   over PCI, `CONFIG_IP_PNP`, and virtio vsock (only for snapshots). The kernels of the
+   Firecracker CI, meant for tests, have them: see the [getting started guide](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md).
 3. **`bin/microvm-init`**, built by `make`: it runs in the microVMs.
 4. **Network interfaces**, one for each microVM. This is the only step that needs
    root, and it has to be repeated after a reboot:
@@ -74,6 +74,39 @@ If something is missing, the node does not start. The other options are listed
   need it are only offloaded to them. They never fall back to Docker. Nodes with a version of
   Serverledge without Firecracker ignore `Sandbox`, and would use Docker: update all of them
   first.
+
+## Snapshots
+
+With `firecracker.snapshots.enabled: true` in the configuration of the node, only the first
+instance of a function boots. When it is ready, and before its first request, the node loads the
+code of the function and saves the memory of the microVM. The next instances start from this
+snapshot, with libraries and code already loaded, and share the memory that they do not change.
+
+> **The instances of a function start from the same state.** Whatever its code does while it is
+> loaded (outside of the handler) happens once, and all the instances get the result:
+> connections, temporary credentials, cached data, random seeds. Do these things in the handler, or
+> exclude the function with `create --no-snapshot` (`"NoSnapshot": true` in the API).
+
+- **Which runtimes.** For `python314*`, the module of the handler is loaded before the snapshot; the
+  images must include the current executor (`make image-python`). `go125` functions have already
+  executed what comes before `serverledge.Start`. The other runtimes and custom images always boot: their
+  instances could generate the same random numbers, even for cryptography (as those of Node.js do).
+- **Random numbers.** Those of the operating system are always different (e.g., `os.urandom`, `secrets`
+  and `uuid.uuid4` in Python, `crypto/rand` in Go). In Python, `random`, `numpy.random` and `ssl` get a new seed at the
+  first request, even if the module had set one. Other generators are the same in all the instances, if they are
+  created while loading: for example `numpy.random.default_rng()`, those inside other libraries, and `math/rand` in Go.
+- **When they are used.** A snapshot depends on the image, the code, the handler, the memory and CPUs of
+  the function, and on the kernels, the version of Firecracker and the CPU: if anything changes, there will be a
+  new one. If a restore fails, the snapshot is deleted and the microVM boots.
+- **Cost.** The first cold start takes longer (usually less than 1 s more in our tests, up to 1-2 s with PyTorch and
+  half a CPU). Memory that was never used takes no space on disk, but while a snapshot is being written it can take
+  as much as `MemoryMB`, beyond the limit.
+- **Disk space.** Snapshots are in `<firecracker.dir>/snapshots`, readable only by the user of the node: they
+  contain the code of the functions, and what it has loaded. When they exceed
+  `firecracker.snapshots.max_size`, the least recently used are deleted. Those of a function are
+  deleted when it is updated or deleted through this node; on the other nodes, when a new one replaces them, at the next
+  cold start if the function was excluded, or to free space.
+- **Memory.** The scheduler still counts `MemoryMB` for each instance.
 
 ## Tests
 
