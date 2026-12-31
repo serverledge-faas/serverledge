@@ -74,14 +74,21 @@ func InvokeFunction(c echo.Context) error {
 	}
 	// gets a function.Request from the pool goroutine-safe cache.
 	r := requestsPool.Get().(*function.Request) // function.Request will be created if does not exists, otherwise removed from the pool
-	defer requestsPool.Put(r)                   // at the end of the function, the function.Request is added to the pool.
+	async := invocationRequest.Async
+	defer func() {
+		// at the end of the function, the function.Request is added to the pool. Asynchronous requests
+		// are still running at that point: they are added when they complete.
+		if !async {
+			requestsPool.Put(r)
+		}
+	}()
 	r.Fun = fun
 	r.Params = invocationRequest.Params
 	r.Arrival = time.Now()
 	r.Class = invocationRequest.QoSClass
 	r.MaxRespT = invocationRequest.QoSMaxRespT
 	r.CanDoOffloading = invocationRequest.CanDoOffloading
-	r.Async = invocationRequest.Async
+	r.Async = async
 	r.ReturnOutput = invocationRequest.ReturnOutput
 
 	reqId := fmt.Sprintf("%s-%s%d", funcName, node.LocalNode.String()[len(node.LocalNode.String())-5:], r.Arrival.Nanosecond())
@@ -110,10 +117,14 @@ func InvokeFunction(c echo.Context) error {
 
 	}
 
-	if r.Async {
-		go scheduling.SubmitAsyncRequest(r)
+	if async {
+		go func() {
+			defer requestsPool.Put(r)
+			scheduling.SubmitAsyncRequest(r)
+		}()
+		// from now on, r must not be used here
 		setMetricsHeaders()
-		return c.JSON(http.StatusOK, function.AsyncResponse{ReqId: r.Id()})
+		return c.JSON(http.StatusOK, function.AsyncResponse{ReqId: reqId})
 	}
 
 	executionReport, err := scheduling.SubmitRequest(r)

@@ -267,6 +267,45 @@ func TestAsyncInvokeWorkflow(t *testing.T) {
 	utils.AssertNilMsg(t, err, "failed to delete composition")
 }
 
+// TestConcurrentAsyncInvocations checks that each asynchronous request gets its own
+// result, if others arrive while it is running.
+func TestConcurrentAsyncInvocations(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test")
+	}
+	fn, err := InitializePyFunction("inc", "handler", function.NewSignature().
+		AddInput("n", function.Int{}).
+		AddOutput("n", function.Int{}).
+		Build())
+	utils.AssertNil(t, err)
+	defer deleteApiTest(t, fn.Name, HOST, PORT)
+
+	const count = 20
+	var ids [count]string
+	for n := range ids {
+		body, err := json.Marshal(client.InvocationRequest{Params: map[string]interface{}{"n": n}, Async: true})
+		utils.AssertNil(t, err)
+		resp, err := utils.PostJson(fmt.Sprintf("http://%s:%d/invoke/%s", HOST, PORT, fn.Name), body)
+		utils.AssertNil(t, err)
+		var req function.AsyncResponse
+		utils.AssertNil(t, json.Unmarshal([]byte(utils.GetJsonResponse(resp.Body)), &req))
+		ids[n] = req.ReqId
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	for n, id := range ids {
+		var r function.Response
+		for json.Unmarshal([]byte(pollWorkflowTest(t, id, HOST, PORT)), &r) != nil {
+			if time.Now().After(deadline) {
+				t.Fatalf("no result for request %d (%s)", n, id)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		utils.AssertTrueMsg(t, r.Success, "request failed: "+id)
+		utils.AssertEqualsMsg(t, fmt.Sprint(n+1), r.Result, "wrong result for "+id)
+	}
+}
+
 // TestAsyncResultTooLarge checks that an asynchronous request is reported as failed, if
 // its result does not fit in etcd (it used to stop the whole node).
 func TestAsyncResultTooLarge(t *testing.T) {

@@ -230,6 +230,7 @@ func InvokeWorkflow(e echo.Context) error {
 func handleWorkflowInvocation(e echo.Context, req *workflow.Request) error {
 
 	if req.Async {
+		reqId := req.Id // req can be reused as soon as the workflow completes
 		go func() {
 			errInvoke := req.W.Invoke(req)
 
@@ -251,7 +252,7 @@ func handleWorkflowInvocation(e echo.Context, req *workflow.Request) error {
 			})
 		}()
 
-		return e.JSON(http.StatusOK, function.AsyncResponse{ReqId: req.Id})
+		return e.JSON(http.StatusOK, function.AsyncResponse{ReqId: reqId})
 	}
 
 	// Synchronous execution of the workflow
