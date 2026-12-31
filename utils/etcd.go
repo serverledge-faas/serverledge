@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"google.golang.org/grpc/connectivity"
 	"log"
@@ -54,6 +55,28 @@ func GetEtcdClient() (*clientv3.Client, error) {
 	}
 
 	return cli, nil
+}
+
+// SaveAsyncResult makes the response to an asynchronous request available for
+// polling, for 30 minutes. It fails, for example, if the response is larger than
+// what etcd accepts (by default, 1.5 MB).
+func SaveAsyncResult(reqId string, response any) error {
+	payload, err := json.Marshal(response)
+	if err != nil {
+		return fmt.Errorf("could not marshal response: %w", err)
+	}
+	cli, err := GetEtcdClient()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	lease, err := cli.Grant(ctx, 1800)
+	if err != nil {
+		return fmt.Errorf("could not grant lease: %w", err)
+	}
+	// the key is the same for functions and workflows, as they share the polling API
+	_, err = cli.Put(ctx, fmt.Sprintf("async/%s", reqId), string(payload), clientv3.WithLease(lease.ID))
+	return err
 }
 
 func TriggerEtcdReconnection() {

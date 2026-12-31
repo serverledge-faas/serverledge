@@ -1,14 +1,19 @@
 package test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/cli"
+	"github.com/serverledge-faas/serverledge/internal/client"
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
 	"github.com/serverledge-faas/serverledge/utils"
@@ -260,6 +265,72 @@ func TestAsyncInvokeWorkflow(t *testing.T) {
 
 	err = wflow.Delete()
 	utils.AssertNilMsg(t, err, "failed to delete composition")
+}
+
+// TestAsyncResultTooLarge checks that an asynchronous request is reported as failed, if
+// its result does not fit in etcd (it used to stop the whole node).
+func TestAsyncResultTooLarge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test")
+	}
+	src := filepath.Join(t.TempDir(), "large.py")
+	err := os.WriteFile(src, []byte("def handler(params, context):\n    return 'x' * int(params['n'])\n"), 0644)
+	utils.AssertNil(t, err)
+	code, err := cli.ReadSourcesAsTar(src)
+	utils.AssertNil(t, err)
+	fn := &function.Function{
+		Name:            "large",
+		Runtime:         "python314",
+		MemoryMB:        256, // for the large results
+		Handler:         "large.handler",
+		SupportedArchs:  []string{X86, ARM},
+		TarFunctionCode: base64.StdEncoding.EncodeToString(code),
+		Signature:       function.NewSignature().AddInput("n", function.Int{}).AddOutput("s", function.Text{}).Build(),
+	}
+	utils.AssertNil(t, fn.SaveToEtcd())
+	defer deleteApiTest(t, fn.Name, HOST, PORT)
+
+	wflow, err := CreateSequenceWorkflow(fn)
+	utils.AssertNil(t, err)
+	wflow.Name = "large-workflow" // functions and workflows share a cache
+	utils.AssertNil(t, createWorkflowApiTest(wflow, HOST, PORT))
+	defer deleteWorkflowApiTest(t, wflow.Name, HOST, PORT)
+
+	// the fields that the responses of functions and workflows have in common, and Output
+	type response struct {
+		Success bool
+		Output  string
+	}
+	invoke := func(path string, n int) response {
+		body, err := json.Marshal(client.InvocationRequest{Params: map[string]interface{}{"n": n}, Async: true})
+		utils.AssertNil(t, err)
+		resp, err := utils.PostJson(fmt.Sprintf("http://%s:%d/%s", HOST, PORT, path), body)
+		utils.AssertNil(t, err)
+		var req function.AsyncResponse
+		utils.AssertNil(t, json.Unmarshal([]byte(utils.GetJsonResponse(resp.Body)), &req))
+
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			var r response
+			if json.Unmarshal([]byte(pollWorkflowTest(t, req.ReqId, HOST, PORT)), &r) == nil {
+				return r
+			}
+		}
+		t.Fatalf("no response for %s, with a result of %d bytes", path, n)
+		return response{}
+	}
+
+	for _, path := range []string{"invoke/large", "workflow/invoke/large-workflow"} {
+		utils.AssertTrueMsg(t, invoke(path, 1000).Success, path+": small result")
+		// more than what etcd accepts, and more than what its client sends
+		for _, n := range []int{1700 << 10, 11 << 20} {
+			r := invoke(path, n)
+			utils.AssertFalseMsg(t, r.Success, path+": large result")
+			if path == "invoke/large" {
+				utils.AssertTrueMsg(t, strings.Contains(r.Output, "Could not save"), "no reason: "+r.Output)
+			}
+		}
+		utils.AssertTrueMsg(t, invoke(path, 1000).Success, path+": small result, after the large ones")
+	}
 }
 
 // TestMismatchingArch tests that the execution fails if the node's architecture doesn't support the function's one

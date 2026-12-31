@@ -123,7 +123,9 @@ An example response for a successful **asynchronous** request:
 		"ReqId": "isprime-98330239242748"
 	}
 
-`ReqId` can be used later to poll the execution results.
+`ReqId` can be used later to poll the execution results. They are kept in etcd, which by
+default accepts up to 1.5 MB: if the result is larger, the request is reported as failed
+(`"Success": false`).
 
 ------------------------------------------------------------------------------------------
 ### Polling for the results of an async request

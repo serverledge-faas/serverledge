@@ -1,41 +1,25 @@
 package scheduling
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 
 	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/utils"
-	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
+// publishAsyncResponse saves the response to an asynchronous request. If that is
+// not possible (e.g., the result is too large), the request is reported as failed.
 func publishAsyncResponse(reqId string, response function.Response) {
-	etcdClient, err := utils.GetEtcdClient()
-	if err != nil {
-		log.Fatal("Client not available")
+	err := utils.SaveAsyncResult(reqId, response)
+	if err == nil {
 		return
 	}
+	log.Printf("[%s] Could not save the response: %v\n", reqId, err)
 
-	ctx := context.Background()
-
-	resp, err := etcdClient.Grant(ctx, 1800) // 30 min
-	if err != nil {
-		log.Fatal(err)
-		return
-	}
-
-	key := fmt.Sprintf("async/%s", reqId)
-	payload, err := json.Marshal(response)
-	if err != nil {
-		log.Printf("Could not marshal response: %v\n", err)
-		return
-	}
-
-	_, err = etcdClient.Put(ctx, key, string(payload), clientv3.WithLease(resp.ID))
-	if err != nil {
-		log.Fatal(err)
-		return
+	failure := function.Response{Success: false}
+	failure.Output = fmt.Sprintf("Could not save the response: %v", err)
+	if err = utils.SaveAsyncResult(reqId, failure); err != nil {
+		log.Printf("[%s] Could not report the failure: %v\n", reqId, err)
 	}
 }
