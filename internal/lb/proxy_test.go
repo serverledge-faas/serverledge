@@ -35,6 +35,7 @@ type worker struct {
 
 	mu                 sync.Mutex
 	running, max, done int
+	busy               int // CPUs, as the node reports them: released just after the reply
 }
 
 const workerMemory = 100_000
@@ -45,19 +46,25 @@ func (w *worker) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		defer w.mu.Unlock()
 		_ = json.NewEncoder(rw).Encode(registration.StatusInformation{
 			TotalMemory: workerMemory, AvailableMemory: workerMemory, TotalCPU: float64(w.cpus),
-			UsedCPU: float64(w.running), LastUpdateTime: time.Now().Add(w.skew).Unix()})
+			UsedCPU: float64(w.busy), LastUpdateTime: time.Now().Add(w.skew).Unix()})
 		return
 	}
 	w.mu.Lock()
 	w.running++
+	w.busy++
 	w.max = max(w.max, w.running)
 	w.mu.Unlock()
 	time.Sleep(w.duration)
 	w.mu.Lock()
 	w.running--
 	w.done++
-	free := w.cpus - w.running
+	free := w.cpus - w.busy
 	w.mu.Unlock()
+	time.AfterFunc(5*time.Millisecond, func() {
+		w.mu.Lock()
+		w.busy--
+		w.mu.Unlock()
+	})
 	h := rw.Header()
 	h.Set("Serverledge-Node-Name", w.name)
 	h.Set("Serverledge-Free-Mem", fmt.Sprint(workerMemory))
@@ -253,4 +260,31 @@ func TestNodeMetrics(t *testing.T) {
 	c.Update("n", 700, 0, 13, 1, 0) // of the same second, but older
 	free(1000, 4)
 	c.Release(nil)
+}
+
+// Nodes reply before they release the container, so the last report of a burst still includes
+// its request: that must not keep a CPU busy until the next report.
+func TestBurstsAfterPauses(t *testing.T) {
+	workers, target := startCluster(t, 0)
+	for i := 0; i < 5; i++ {
+		statuses := invoke(t, target, 12, 10*time.Millisecond) // one request for each CPU
+		assert.Equal(t, map[int]int{http.StatusOK: 12}, statuses)
+		time.Sleep(20 * time.Millisecond)
+	}
+	checkSpread(t, workers)
+}
+
+func TestReportsAfterCompletion(t *testing.T) {
+	c := &NodeMetricCache{metrics: make(map[string]*NodeMetric)}
+	fun := &function.Function{Name: "f", MemoryMB: 100, CPUDemand: 1}
+	c.Update("n", 1000, 1000, 10, 4, 4)
+	c.Release(c.Reserve("n", fun))
+	c.Update("n", 900, 0, 11, 3, 0) // the node has not released it yet
+	_, cpu := c.GetFree("n")
+	assert.Equal(t, 4.0, cpu)
+	c.metrics["n"].completed[0].at = time.Now().Add(-2 * reportGrace)
+	c.Update("n", 900, 0, 12, 3, 0) // by now it is the request of somebody else
+	_, cpu = c.GetFree("n")
+	assert.Equal(t, 3.0, cpu)
+	assert.Empty(t, c.metrics["n"].completed)
 }

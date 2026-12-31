@@ -4,6 +4,7 @@ import (
 	"log"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/labstack/echo/v4/middleware"
 	"github.com/serverledge-faas/serverledge/internal/container"
@@ -33,6 +34,10 @@ func (m *DefaultMemoryChecker) HasEnoughMemory(candidate *middleware.ProxyTarget
 // cpuTolerance is for the rounding errors in sums of CPU demands
 const cpuTolerance = 1e-6
 
+// reportGrace is for how long a completed request can still be counted by the reports of its node, which
+// replies before it releases the container. Reports also arrive in any order.
+const reportGrace = time.Second
+
 var NodeMetrics = &NodeMetricCache{
 	metrics: make(map[string]*NodeMetric),
 }
@@ -54,6 +59,28 @@ type NodeMetric struct {
 	reservedCPU      float64
 	otherMemoryMB    int64
 	otherCPU         float64
+	completed        []completion // in the last reportGrace, in order
+}
+
+// completion is a request sent to a node and completed, with what it needed.
+type completion struct {
+	at       time.Time
+	memoryMB int64
+	cpu      float64
+}
+
+// ownUse returns the most that a report can include of the requests sent to the node: those that are not
+// completed, and those that just did.
+func (m *NodeMetric) ownUse(now time.Time) (int64, float64) {
+	for len(m.completed) > 0 && now.Sub(m.completed[0].at) > reportGrace {
+		m.completed = m.completed[1:]
+	}
+	memoryMB, cpu := m.reservedMemoryMB, m.reservedCPU
+	for _, c := range m.completed {
+		memoryMB += c.memoryMB
+		cpu += c.cpu
+	}
+	return memoryMB, cpu
 }
 
 // free returns the memory and the CPUs available. They can be negative.
@@ -116,8 +143,9 @@ func (c *NodeMetricCache) Update(nodeName string, freeMemMB int64, totalMemMB in
 	if m.TotalMemoryMB == 0 {
 		return // what is free says nothing yet
 	}
-	otherMemoryMB := max(0, m.TotalMemoryMB-freeMemMB-m.reservedMemoryMB)
-	otherCPU := max(0, m.TotalCPU-freeCpu-m.reservedCPU)
+	ownMemoryMB, ownCPU := m.ownUse(time.Now())
+	otherMemoryMB := max(0, m.TotalMemoryMB-freeMemMB-ownMemoryMB)
+	otherCPU := max(0, m.TotalCPU-freeCpu-ownCPU)
 	if updateTime == m.LastUpdate {
 		// The reports of the same second can arrive in any order, and an older one still includes requests that
 		// completed later: the lowest use is the closest to the truth.
@@ -172,6 +200,9 @@ func (c *NodeMetricCache) Release(r *reservation) {
 	r.released = true
 	r.node.reservedMemoryMB -= r.memoryMB
 	r.node.reservedCPU -= r.cpu
+	now := time.Now()
+	r.node.ownUse(now) // forgets the old ones
+	r.node.completed = append(r.node.completed, completion{at: now, memoryMB: r.memoryMB, cpu: r.cpu})
 }
 
 // Calculate the avg utilization of each architecture
