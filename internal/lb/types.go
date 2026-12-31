@@ -17,16 +17,16 @@ const RR = "RoundRobin"
 
 var AllMemoryAvailable = int64(10_000_000) // A high value to symbolize all memory is free
 
-// MemoryChecker is the function that checks if the node selected has enough memory and CPU to execute the function.
+// ResourceChecker checks if the node selected has enough free memory and CPUs to execute the function.
 // it is an interface, and it's put in HashRing to make unit-tests possible by mocking it
-type MemoryChecker interface {
-	HasEnoughMemory(target *middleware.ProxyTarget, fun *function.Function) bool
+type ResourceChecker interface {
+	HasEnoughResources(target *middleware.ProxyTarget, fun *function.Function) bool
 }
 
-type DefaultMemoryChecker struct{}
+type DefaultResourceChecker struct{}
 
-// HasEnoughMemory checks both the memory and the CPUs that are free.
-func (m *DefaultMemoryChecker) HasEnoughMemory(candidate *middleware.ProxyTarget, fun *function.Function) bool {
+// HasEnoughResources checks both the free memory and the free CPUs.
+func (m *DefaultResourceChecker) HasEnoughResources(candidate *middleware.ProxyTarget, fun *function.Function) bool {
 	freeMemoryMB, freeCPU := NodeMetrics.GetFree(candidate.Name)
 	return freeMemoryMB >= fun.MemoryMB && freeCPU+cpuTolerance >= fun.CPUDemand
 }

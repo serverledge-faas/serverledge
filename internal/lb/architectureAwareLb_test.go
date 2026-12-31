@@ -141,8 +141,8 @@ func TestGetNodeFromRing(t *testing.T) {
 	b := getNewLb(targets)
 	nodeMap := map[string]struct{}{}
 	nodeMap["arm2"] = struct{}{}
-	mockMemChecker := &MockMemChecker{nodesWithEnoughMemory: nodeMap}
-	b.armRing.memChecker = mockMemChecker
+	mockResourceChecker := &MockResourceChecker{nodesWithEnoughResources: nodeMap}
+	b.armRing.resourceChecker = mockResourceChecker
 
 	fun := &function.Function{
 		Name:           "testGetNodeFromRingFunc",
@@ -170,11 +170,11 @@ func TestGetNodeFromRing(t *testing.T) {
 		assert.Equal(t, firstTarget, nextTarget)
 	}
 
-	delete(mockMemChecker.nodesWithEnoughMemory, "arm2")
+	delete(mockResourceChecker.nodesWithEnoughResources, "arm2")
 	nextTarget := b.Next(c)
 	assert.Nil(t, nextTarget)
 
-	mockMemChecker.nodesWithEnoughMemory["arm1"] = struct{}{}
+	mockResourceChecker.nodesWithEnoughResources["arm1"] = struct{}{}
 	nextTarget = b.Next(c)
 	assert.NotNil(t, nextTarget)
 	assert.Equal(t, nextTarget.Name, "arm1")
@@ -191,9 +191,9 @@ func TestGetArchFallback(t *testing.T) {
 	b := getNewLb(targets)
 	nodeMap := map[string]struct{}{}
 	nodeMap["x86_2"] = struct{}{}
-	mockMemChecker := &MockMemChecker{nodesWithEnoughMemory: nodeMap}
-	b.armRing.memChecker = mockMemChecker
-	b.x86Ring.memChecker = mockMemChecker
+	mockResourceChecker := &MockResourceChecker{nodesWithEnoughResources: nodeMap}
+	b.armRing.resourceChecker = mockResourceChecker
+	b.x86Ring.resourceChecker = mockResourceChecker
 
 	fun := &function.Function{
 		Name:           "testGetArchFallbackFunc",
@@ -221,11 +221,11 @@ func TestGetArchFallback(t *testing.T) {
 		assert.Equal(t, firstTarget, nextTarget)
 	}
 
-	delete(mockMemChecker.nodesWithEnoughMemory, "x86_2")
+	delete(mockResourceChecker.nodesWithEnoughResources, "x86_2")
 	nextTarget := b.Next(c)
 	assert.Nil(t, nextTarget)
 
-	mockMemChecker.nodesWithEnoughMemory["arm2"] = struct{}{}
+	mockResourceChecker.nodesWithEnoughResources["arm2"] = struct{}{}
 	nextTarget = b.Next(c)
 	assert.NotNil(t, nextTarget)
 	assert.Equal(t, nextTarget.Name, "arm2")
@@ -240,10 +240,10 @@ func TestGetArchFallbackNotPossible(t *testing.T) {
 	}
 	b := getNewLb(targets)
 	nodeMap := map[string]struct{}{}
-	nodeMap["x86_1"] = struct{}{} // has enough memory but should still not be used because incompatible architecture
-	mockMemChecker := &MockMemChecker{nodesWithEnoughMemory: nodeMap}
-	b.armRing.memChecker = mockMemChecker
-	b.x86Ring.memChecker = mockMemChecker
+	nodeMap["x86_1"] = struct{}{} // has enough resources but should still not be used because incompatible architecture
+	mockResourceChecker := &MockResourceChecker{nodesWithEnoughResources: nodeMap}
+	b.armRing.resourceChecker = mockResourceChecker
+	b.x86Ring.resourceChecker = mockResourceChecker
 
 	fun := &function.Function{
 		Name:           "testGetArchFallbackNotPossibleFunc",
@@ -270,19 +270,19 @@ func TestGetArchFallbackNotPossible(t *testing.T) {
 		assert.Equal(t, firstTarget, nextTarget)
 	}
 
-	mockMemChecker.nodesWithEnoughMemory["arm1"] = struct{}{}
+	mockResourceChecker.nodesWithEnoughResources["arm1"] = struct{}{}
 	nextTarget := b.Next(c)
 	assert.NotNil(t, nextTarget)
 	assert.Equal(t, nextTarget.Name, "arm1")
 
 }
 
-type MockMemChecker struct {
-	nodesWithEnoughMemory map[string]struct{}
+type MockResourceChecker struct {
+	nodesWithEnoughResources map[string]struct{}
 }
 
-func (m *MockMemChecker) HasEnoughMemory(target *middleware.ProxyTarget, fun *function.Function) bool {
-	_, ret := m.nodesWithEnoughMemory[target.Name]
+func (m *MockResourceChecker) HasEnoughResources(target *middleware.ProxyTarget, fun *function.Function) bool {
+	_, ret := m.nodesWithEnoughResources[target.Name]
 	return ret
 }
 
