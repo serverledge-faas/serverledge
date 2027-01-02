@@ -67,7 +67,7 @@ If something is missing, the node does not start. The other options are listed
   kernel and all the files written by the function, code included, which can use up to
   half of it. The memory of the Firecracker process itself is not accounted.
   What is left caches the files of the image: functions that load large libraries (e.g.,
-  with `python312ml`) start faster with more memory than they need in a container.
+  with `python314torch`) start faster with more memory than they need in a container.
 - **Network.** Each microVM needs a free interface, but the scheduler only knows about
   memory and CPUs: create at least `container.pool.memory` / 128 interfaces, otherwise
   requests may be dropped (the node warns about it when it starts). Nodes on the same host
@@ -90,7 +90,7 @@ snapshot, with libraries and code already loaded, and share the memory that they
 > exclude the function with `create --no-snapshot` (`"NoSnapshot": true` in the API).
 
 - **Which runtimes.** For `python314*`, the module of the handler is loaded before the snapshot; the
-  images must include the current executor (`make image-python`). `go125` functions have already
+  images must include the current executor (`make images`). `go125` functions have already
   executed what comes before `serverledge.Start`. The other runtimes and custom images always boot: their
   instances could generate the same random numbers, even for cryptography (as those of Node.js do).
 - **Random numbers.** Those of the operating system are always different (e.g., `os.urandom`, `secrets`

@@ -37,7 +37,6 @@ var RuntimeToInfo = map[string]RuntimeInfo{
 	"python314":        {"grussorusso/serverledge-python314", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
 	"nodejs17ng":       {"grussorusso/serverledge-nodejs17ng", []string{}, false, []string{X86, ARM}, NoSnapshots},
 	"go125":            {"grussorusso/serverledge-go125", []string{"/entrypoint.sh"}, true, []string{X86, ARM}, SnapshotWhenReady},
-	"python312ml":      {"grussorusso/serverledge-python312ml", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, NoSnapshots},
 	"python314sklearn": {"grussorusso/serverledge-python314sklearn", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
 	"python314torch":   {"grussorusso/serverledge-python314torch", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
 }

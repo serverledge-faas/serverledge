@@ -5,13 +5,11 @@
 | `python314` | Python 3.14, standard library only |
 | `python314sklearn` | Python 3.14 with scikit-learn, NumPy and SciPy ([example](../examples/sklearn_inference.py)) |
 | `python314torch` | Python 3.14 with PyTorch (CPU only) and NumPy ([example](../examples/torch_inference.py)) |
-| `python312ml` | Python 3.12 with TensorFlow, scikit-learn, pandas, NumPy and SciPy ([example](../examples/ml.py)) |
 | `nodejs17ng` | Node.js 17 |
 | `go125` | Go ([how to build functions](../examples/go-example/compiling-examples.md)) |
 | `custom` | Your own image: see [custom runtimes](./custom_runtime.md) |
 
-`python312ml` is much larger and slower to start: prefer the other two for functions that do
-not need TensorFlow. For machine learning functions:
+For machine learning functions:
 
 - Load the model outside of the handler, so that it is done once for each container.
 - The library is loaded when the container starts: `prewarm` makes the first request faster.
@@ -26,7 +24,7 @@ not need TensorFlow. For machine learning functions:
 This section is for the maintainers of Serverledge. The images are built from the directories in `images/`,
 and nodes get them from Docker Hub (`DOCKERHUB_USER` in the `Makefile`).
 
-**To try a change locally**, build the images with `make images`, or only some of them (e.g., `make image-python`).
+**To try a change locally**, build the images with `make images`, or only some of them (e.g., `make images IMAGES=python314`).
 Nodes use the images in the local Docker daemon, if there are any. Nodes with Firecracker keep a converted copy:
 delete `<firecracker.dir>/images/refs` after building an image again.
 
@@ -47,11 +45,10 @@ delete `<firecracker.dir>/images/refs` after building an image again.
 
 		make promote-images TAG=2027-01
 
-Both commands work on the `python314*` images, unless you choose others, e.g., `RELEASE_IMAGES="python314 go125"`.
-`make push-images`, instead, replaces `latest` immediately with the local images, for one architecture only.
+Both commands work on all the images, unless you choose some of them, e.g., `IMAGES="python314 go125"`.
 
-**To go back** to a previous version, promote its tag again. If `latest` was published without another tag, add one before
-replacing it:
+**To go back** to a previous version, promote its tag again (with `IMAGES`, if not all the images have it).
+If `latest` was published without another tag, add one before replacing it:
 
 	docker buildx imagetools create -t grussorusso/serverledge-python314:old grussorusso/serverledge-python314:latest
 
