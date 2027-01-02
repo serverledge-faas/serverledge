@@ -635,11 +635,6 @@ func (wflow *Workflow) Invoke(r *Request) error {
 
 			log.Printf("[Rq-%v] Workflow completed", requestId)
 
-			err = DeleteAllTaskData(requestId)
-			if err != nil {
-				log.Printf("Failed to delete task data: %v", err)
-			}
-
 			return nil
 		}
 
