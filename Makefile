@@ -41,6 +41,26 @@ push-images:
 	docker push $(DOCKERHUB_USER)/serverledge-python314torch
 	docker push $(DOCKERHUB_USER)/serverledge-go125
 
+# Publishing for many architectures, in two steps, to test the images in between:
+#   make release-images TAG=2027-01    builds the images and pushes them with this tag only
+#   make promote-images TAG=2027-01    makes them the latest ones, which nodes use
+# Use another list of images with, e.g., RELEASE_IMAGES="python314 go125".
+RELEASE_IMAGES=python314 python314sklearn python314torch
+PLATFORMS=linux/amd64,linux/arm64
+BUILDER=serverledge
+check-tag:
+	@test -n "$(TAG)" -a "$(TAG)" != latest || { echo "Set TAG to a version, e.g.: TAG=2027-01"; exit 1; }
+release-images: check-tag
+	docker buildx inspect $(BUILDER) > /dev/null 2>&1 || docker buildx create --name $(BUILDER) --driver docker-container
+	set -e; for i in $(RELEASE_IMAGES); do \
+		docker buildx build --builder $(BUILDER) --platform $(PLATFORMS) --provenance=false \
+			-t $(DOCKERHUB_USER)/serverledge-$$i:$(TAG) -f images/$$i/Dockerfile --push .; \
+	done
+promote-images: check-tag
+	set -e; for i in $(RELEASE_IMAGES); do \
+		docker buildx imagetools create -t $(DOCKERHUB_USER)/serverledge-$$i:latest $(DOCKERHUB_USER)/serverledge-$$i:$(TAG); \
+	done
+
 # Runs integration tests (all tests EXCEPT unit tests)
 test:
 	$(GO) test -v $(shell $(GO) list ./... | grep -Ev 'internal/container|examples')
@@ -49,7 +69,7 @@ test:
 unit-test:
 	go test -v -short ./internal/container/... ./internal/lb/...
 
-.PHONY: serverledge serverledge-cli lb executor microvm-init test unit-test integration-test images
+.PHONY: serverledge serverledge-cli lb executor microvm-init test unit-test integration-test images push-images check-tag release-images promote-images
 
 clean:
 	@test -n "$(BIN)" && [ -d "$(BIN)" ] && rm -rf $(BIN) || { echo "Invalid BIN directory: $(BIN)"; exit 1; } && go clean -testcache
