@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/scheduling"
 	"github.com/serverledge-faas/serverledge/internal/workflow"
 	u "github.com/serverledge-faas/serverledge/utils"
+	"github.com/spf13/viper"
 	"google.golang.org/grpc/codes"
 )
 
@@ -107,6 +109,8 @@ func TestMain(m *testing.M) {
 			log.Printf("Failed to remove temp dir for etcd: %v", err)
 		}
 	}(tempDir)
+
+	viper.Set(config.BLOBSTORE_CACHE_DIR, filepath.Join(tempDir, "blobs"))
 
 	// 1. Setup: Start an embedded etcd server
 	cfg := embed.NewConfig()

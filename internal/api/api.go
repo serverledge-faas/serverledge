@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/blobstore"
 	"github.com/serverledge-faas/serverledge/internal/client"
 	"github.com/serverledge-faas/serverledge/internal/container"
 	"github.com/serverledge-faas/serverledge/internal/function"
@@ -270,10 +271,16 @@ func CreateOrUpdateFunction(c echo.Context) error {
 
 	// identifies this definition of the function (see InvalidateContainersFor)
 	f.Version = time.Now().UnixNano()
+	f.Code = nil // only set by SaveToEtcd: it could refer to the code of others
 
 	err = f.SaveToEtcd()
 	if err != nil {
 		log.Printf("Failed creation: %v\n", err)
+		if errors.Is(err, blobstore.ErrTooLarge) {
+			return c.String(http.StatusRequestEntityTooLarge, err.Error())
+		} else if errors.Is(err, function.ErrInvalidCode) {
+			return c.String(http.StatusUnprocessableEntity, err.Error())
+		}
 		return c.JSON(http.StatusServiceUnavailable, "")
 	}
 

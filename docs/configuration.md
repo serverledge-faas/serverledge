@@ -46,6 +46,13 @@ server:
 | `firecracker.dns` | Name servers for the microVMs (default: those of the host). | `8.8.8.8,8.8.4.4` | 
 | `firecracker.snapshots.enabled` | Starts the microVMs from [snapshots](./firecracker.md#snapshots), except those of the functions that exclude it (default: `false`). | `true` | 
 | `firecracker.snapshots.max_size` | Disk space (in MB) for all the snapshots of the node together (default: 10240). | `10240` | 
+| `blobstore.type` | Where the [code of the functions](#storage-for-the-code-of-the-functions) is stored: `etcd` (default) or `s3`. Must be the same on all the nodes. | `s3` | 
+| `blobstore.s3.endpoint` | URL of the S3 server. | `http://192.168.1.10:9000` | 
+| `blobstore.s3.bucket` | S3 bucket, which must already exist. | `serverledge` | 
+| `blobstore.s3.region` | S3 region (default: asked to the server). | `eu-south-1` | 
+| `blobstore.s3.access_key`, `blobstore.s3.secret_key` | S3 credentials (default: the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`). |  | 
+| `blobstore.cache.dir` | Directory where the node keeps the code that it has downloaded (default: `~/.cache/serverledge/blobs`). | `/var/lib/serverledge/blobs` | 
+| `blobstore.cache.max_size` | Disk space (in MB) for that directory (default: 1024). | `4096` | 
 
 <!-- TODO:
 | `container.pool.cpus` ||| 
@@ -60,3 +67,34 @@ server:
 | `registry.monitoring.interval` |||
 | `registry.ttl` ||| 
 -->
+
+## Storage for the code of the functions
+
+Etcd keeps the definitions of the functions, but not their code, which goes to a
+separate store:
+
+- `etcd` (default): the same Etcd server, under other keys. No other service is
+  needed, but Etcd limits the size of the requests, by default to 1.5 MB: functions
+  with a larger TAR archive are rejected. The limit can be increased with the option
+  `--max-request-bytes` of Etcd, up to the 10 MB that Serverledge accepts.
+- `s3`: any server compatible with S3. Example:
+
+      blobstore:
+        type: s3
+        s3:
+          endpoint: http://192.168.1.10:9000
+          bucket: serverledge
+
+All the nodes must use the same store, and when it changes, the functions must be
+registered again. Load balancers and the CLI do not access it.
+
+Each node keeps the code that it has used on its disk (`blobstore.cache.dir`), so that
+only its first cold start of each version of a function downloads it.
+
+The code of a version is deleted after two updates of the function (as other nodes may
+still be using the previous version), or when the function is deleted. If the code is given
+as a URL, the archive is not stored: it is downloaded from there at each cold start.
+
+The functions registered by older versions of Serverledge, with the code in their
+definition, still work. Conversely, older nodes cannot run the functions registered by
+this version: upgrade all the nodes together.

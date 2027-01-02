@@ -13,6 +13,7 @@ import (
 	"github.com/serverledge-faas/serverledge/internal/api"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/serverledge-faas/serverledge/internal/container"
+	"github.com/serverledge-faas/serverledge/internal/function"
 	"github.com/serverledge-faas/serverledge/internal/instrument"
 	"github.com/serverledge-faas/serverledge/internal/metrics"
 	"github.com/serverledge-faas/serverledge/internal/node"
@@ -29,6 +30,10 @@ func main() {
 	}
 	config.ReadConfiguration(configFileName)
 	if err := container.ConfigureRuntimes(); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
+
+	if err := function.InitCodeStorage(); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
 	}
 

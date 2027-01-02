@@ -2,44 +2,64 @@ package function
 
 import (
 	"fmt"
+	"log"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/serverledge-faas/serverledge/internal/cache"
 	"github.com/serverledge-faas/serverledge/internal/config"
 	"github.com/spf13/viper"
 	"go.etcd.io/etcd/server/v3/embed"
 )
 
-// The code of all the functions together exceeds the maximum size of a message
-// from etcd (10 MB), though that of each does not.
-func TestListLargeFunctions(t *testing.T) {
+// The tests share an etcd server, as the client is never replaced. They must
+// delete their functions.
+func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "function-test-")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	cfg := embed.NewConfig()
-	cfg.Dir = t.TempDir()
+	cfg.Dir = filepath.Join(dir, "etcd")
 	cfg.LogOutputs = []string{"/dev/null"}
 	cfg.MaxRequestBytes = 4 * 1024 * 1024
 	anyPort := []url.URL{{Scheme: "http", Host: "127.0.0.1:0"}}
 	cfg.ListenClientUrls, cfg.ListenPeerUrls = anyPort, anyPort
 	etcd, err := embed.StartEtcd(cfg)
 	if err != nil {
-		t.Fatal(err)
+		log.Fatal(err)
 	}
 	defer etcd.Close()
 	select {
 	case <-etcd.Server.ReadyNotify():
 	case <-time.After(30 * time.Second):
-		t.Fatal("etcd did not start")
+		log.Fatal("etcd did not start")
 	}
 	viper.Set(config.ETCD_ADDRESS, etcd.Clients[0].Addr().String())
+	viper.Set(config.BLOBSTORE_CACHE_DIR, filepath.Join(dir, "blobs"))
+	cache.Size = 100
+	return m.Run()
+}
 
+// The code of all the functions together exceeds the maximum size of a message
+// from etcd (10 MB), though that of each does not. The records include the code,
+// as before the blob store existed.
+func TestListLargeFunctions(t *testing.T) {
 	const n = 6
 	code := strings.Repeat("x", 2*1024*1024)
 	for i := range n {
 		f := Function{Name: fmt.Sprintf("f%d", i), MemoryMB: int64(128 * (i + 1)), TarFunctionCode: code}
-		if err := f.SaveToEtcd(); err != nil {
-			t.Fatal(err)
-		}
+		putRecord(t, &f)
+		defer f.Delete()
 	}
 
 	names, err := GetAll()

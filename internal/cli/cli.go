@@ -342,7 +342,7 @@ func create(cmd *cobra.Command, args []string) {
 			fmt.Println(u)
 			srcContent = []byte(src)
 		} else {
-			// src is a folder; a tar has to be created to be uploaded to etcd
+			// src is a folder; a tar has to be created to be uploaded
 			srcContent, err = ReadSourcesAsTar(src)
 			if err != nil {
 				fmt.Printf("%v\n", err)
@@ -398,8 +398,10 @@ func create(cmd *cobra.Command, args []string) {
 	url := fmt.Sprintf("http://%s:%d/%s", ServerConfig.Host, ServerConfig.Port, apiName)
 	resp, err := utils.PostJson(url, requestBody)
 	if err != nil {
-		// TODO: check returned error code
 		fmt.Printf("Creation request failed: %v\n", err)
+		if resp != nil {
+			utils.PrintErrorResponse(resp.Body)
+		}
 		os.Exit(2)
 	}
 	utils.PrintJsonResponse(resp.Body)

@@ -16,13 +16,16 @@ import (
 
 // Function describes a serverless function.
 type Function struct {
-	Name            string
-	Runtime         string   // example: python314
-	MemoryMB        int64    // MB
-	CPUDemand       float64  // 1.0 -> 1 core
-	MaxConcurrency  int16    // intra-container maximum concurrency
-	Handler         string   // example: "module.function_name"
-	TarFunctionCode string   // input is .tar
+	Name           string
+	Runtime        string  // example: python314
+	MemoryMB       int64   // MB
+	CPUDemand      float64 // 1.0 -> 1 core
+	MaxConcurrency int16   // intra-container maximum concurrency
+	Handler        string  // example: "module.function_name"
+	// TarFunctionCode is a tar archive, or the URL of one, encoded in base64. When
+	// the function is saved, archives are moved to the blob store: see OpenCode.
+	TarFunctionCode string   `json:",omitempty"`
+	Code            *CodeRef `json:",omitempty"` // set by SaveToEtcd
 	CustomImage     string   // used if custom runtime is chosen
 	SupportedArchs  []string // list of supported architectures by the runtime
 	Signature       *Signature
@@ -127,37 +130,58 @@ func getFromEtcd(name string) (*Function, bool) {
 	return &f, true
 }
 
-// SaveToEtcd registers the function to Etcd
+// SaveToEtcd registers the function to Etcd, and its code to the blob store. It
+// does not modify f.
 func (f *Function) SaveToEtcd() error {
 	cli, err := utils.GetEtcdClient()
 	if err != nil {
 		return err
 	}
-	ctx := context.TODO()
+	ctx, cancel := context.WithTimeout(context.Background(), codeStoreTimeout)
+	defer cancel()
 
-	payload, err := json.Marshal(*f)
+	// The code goes first: whoever reads the definition must find it.
+	stored := *f
+	if err := stored.storeCode(ctx); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(stored)
 	if err != nil {
 		return fmt.Errorf("Could not marshal function: %v", err)
 	}
-	_, err = cli.Put(ctx, f.getEtcdKey(), string(payload))
+	resp, err := cli.Put(ctx, f.getEtcdKey(), string(payload), clientv3.WithPrevKV())
 	if err != nil {
 		utils.TriggerEtcdReconnection()
 		return fmt.Errorf("Failed Put: %v", err)
 	}
 
 	// Add the function to the local cache
-	cache.GetCacheInstance().Set(f.Name, f, cache.DefaultExp)
+	cache.GetCacheInstance().Set(f.Name, &stored, cache.DefaultExp)
+
+	// Other nodes may have the replaced definition in their cache for a while: its
+	// code is kept until the next update. Versions newer than that may be
+	// concurrent updates, and are kept too. The new version can be lower than the
+	// replaced one, if the clocks of the nodes differ.
+	if resp.PrevKv != nil {
+		var replaced Function
+		if err := json.Unmarshal(resp.PrevKv.Value, &replaced); err != nil {
+			log.Printf("Could not read the previous definition of %s: %v", f.Name, err)
+		} else {
+			deleteCode(ctx, f.Name, func(version int64) bool { return version < replaced.Version && version != f.Version })
+		}
+	}
 
 	return nil
 }
 
-// Delete removes a function from Etcd and the local cache.
+// Delete removes a function from Etcd and the local cache, and its code.
 func (f *Function) Delete() error {
 	cli, err := utils.GetEtcdClient()
 	if err != nil {
 		return err
 	}
-	ctx := context.TODO()
+	ctx, cancel := context.WithTimeout(context.Background(), codeStoreTimeout)
+	defer cancel()
 
 	dresp, err := cli.Delete(ctx, f.getEtcdKey())
 	if err != nil {
@@ -168,6 +192,8 @@ func (f *Function) Delete() error {
 
 	// Remove the function from the local cache
 	cache.GetCacheInstance().Delete(f.Name)
+
+	deleteCode(ctx, f.Name, func(int64) bool { return true })
 
 	return nil
 }
@@ -181,7 +207,7 @@ func (f *Function) Equals(f2 *Function) bool {
 		f.MemoryMB == f2.MemoryMB &&
 		f.NeedsFirecracker() == f2.NeedsFirecracker() &&
 		f.NoSnapshot == f2.NoSnapshot &&
-		f.TarFunctionCode == f2.TarFunctionCode)
+		f.codeID() == f2.codeID())
 }
 
 // Exists checks if the function is already saved to Etcd
@@ -238,8 +264,9 @@ func GetAllDescriptions() ([]Description, error) {
 	ctx, cancel := context.WithTimeout(context.TODO(), 10*time.Second)
 	defer cancel()
 
-	// One function at a time: the values include the code, and all of them
-	// together can exceed the maximum size of a message.
+	// One function at a time: the values include the code of the functions
+	// registered before the blob store existed, and all of them together can
+	// exceed the maximum size of a message.
 	keys, err := cli.Get(ctx, "/function/", clientv3.WithPrefix(), clientv3.WithKeysOnly())
 	if err != nil {
 		return nil, err

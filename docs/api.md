@@ -23,7 +23,7 @@
 > | `MemoryMB`        | yes | int     | Memory (in MB) reserved for each function instance
 > | `CPUDemand`       |     | float   | Max CPU cores (or fractions of) allocated to function instances (e.g., `1.0` means up to 1 core, `-1.0` means no cap)
 > | `Handler`         | (yes)    | string  | Function entrypoint in the source package; syntax and semantics depend on the chosen runtime (e.g., `module.function_name`). Not needed if `Runtime` is `custom`
-> | `TarFunctionCode` | (yes)    | string  | Source code package as a base64-encoded TAR archive. Not needed if `Runtime` is `custom`
+> | `TarFunctionCode` | (yes)    | string  | Source code package as a base64-encoded TAR archive, or the URL of one (also base64-encoded). The size may be [limited](./configuration.md#storage-for-the-code-of-the-functions). Not needed if `Runtime` is `custom`
 > | `CustomImage`     |     | string  | If `Runtime` is `custom`: custom container image to use
 > | `Sandbox`         |     | string  | What isolates the function instances: `docker` (default) or `firecracker` (see [here](./firecracker.md))
 > | `NoSnapshot`      |     | bool    | If `true`, the function never starts from a [snapshot](./firecracker.md#snapshots). Only for `firecracker`
@@ -36,6 +36,8 @@
 > | `200`         | `application/json`        | `{ "Created": "function_name" }`    |                            |
 > | `404`         | `text/plain`              | `Invalid runtime.` |    Chosen `Runtime` does not exist      |
 > | `409`         | `text/plain`              |  |    Function already exists                        |
+> | `413`         | `text/plain`              | *Description of the error* |    The code is too large for the store in use |
+> | `422`         | `text/plain`              | *Description of the error* |    Invalid parameters |
 > | `503`         | `text/plain`              |  |    Creation failed                        |
 
 

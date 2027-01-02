@@ -2,14 +2,12 @@ package container
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -48,7 +46,7 @@ func CreateContainer(f *function.Function, forceImagePull bool) (*Container, err
 			opts.Snapshot = &SnapshotOptions{Function: f.Name, Handler: f.Handler, When: when}
 		}
 	}
-	cont, err := newContainer(factory, image, f.TarFunctionCode, opts)
+	cont, err := newContainer(factory, image, f.OpenCode, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -75,8 +73,9 @@ func getImageForFunction(fun *function.Function) (string, error) {
 	return image, nil
 }
 
-// CreateContainer creates and starts a new container.
-func newContainer(cf Factory, image, codeTar string, opts *ContainerOptions) (*Container, error) {
+// newContainer creates and starts a new container. openCode returns the tar archive
+// to extract in /app, or nil.
+func newContainer(cf Factory, image string, openCode func() (io.ReadCloser, error), opts *ContainerOptions) (*Container, error) {
 	var timing *instrument.CreationTiming
 	if instrument.Enabled() {
 		timing = &instrument.CreationTiming{Start: instrument.Now()}
@@ -99,27 +98,15 @@ func newContainer(cf Factory, image, codeTar string, opts *ContainerOptions) (*C
 		return nil, err
 	}
 
-	if len(codeTar) > 0 {
-		var r io.Reader
-		// Decoding codeTar
-		decodedCode, _ := base64.StdEncoding.DecodeString(codeTar)
-		// Check if decoded src is a url
-		u, err := url.ParseRequestURI(string(decodedCode))
-		if err == nil && u.Scheme != "" && u.Host != "" {
-			// codeTar is an URL; it has to be downloaded
-			resp, err := http.Get(string(decodedCode))
-			if err != nil {
-				log.Printf("Failed to download code %s", decodedCode)
-				return cleanup(err)
-			}
-			defer resp.Body.Close()
-			r = resp.Body
-		} else {
-			// assuming decodedCode is base64 encoded tar
-			r = bytes.NewReader(decodedCode)
-		}
+	code, err := openCode()
+	if err != nil {
+		log.Printf("Failed to get the function code: %v\n", err)
+		return cleanup(err)
+	}
+	if code != nil {
+		defer code.Close()
 		span := instrument.StartOp("copy", contID)
-		err = cf.CopyToContainer(contID, r, "/app/")
+		err = cf.CopyToContainer(contID, code, "/app/")
 		if timing != nil {
 			timing.Copy = span.End(err)
 		}

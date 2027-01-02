@@ -3,6 +3,31 @@ package config
 // Etcd server hostname
 const ETCD_ADDRESS = "etcd.address"
 
+// Where the code of the functions is stored: "etcd" (default), which limits its
+// size, or "s3" (any compatible server). All the nodes must use the same store.
+const BLOBSTORE_TYPE = "blobstore.type"
+
+// URL of the S3 server (e.g., http://127.0.0.1:9000)
+const BLOBSTORE_S3_ENDPOINT = "blobstore.s3.endpoint"
+
+// S3 bucket, which must exist
+const BLOBSTORE_S3_BUCKET = "blobstore.s3.bucket"
+
+// S3 region (default: asked to the server)
+const BLOBSTORE_S3_REGION = "blobstore.s3.region"
+
+// S3 credentials (default: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, in the
+// environment)
+const BLOBSTORE_S3_ACCESS_KEY = "blobstore.s3.access_key"
+const BLOBSTORE_S3_SECRET_KEY = "blobstore.s3.secret_key"
+
+// Directory where the node keeps the code that it has downloaded (default:
+// serverledge/blobs in the cache directory of the user)
+const BLOBSTORE_CACHE_DIR = "blobstore.cache.dir"
+
+// Disk space for blobstore.cache.dir, in MB (default: 1024)
+const BLOBSTORE_CACHE_MAX_SIZE = "blobstore.cache.max_size"
+
 // exposed port for serverledge APIs
 const API_PORT = "api.port"
 const API_IP = "api.ip"
