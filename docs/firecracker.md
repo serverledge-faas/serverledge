@@ -90,7 +90,7 @@ snapshot, with libraries and code already loaded, and share the memory that they
 > exclude the function with `create --no-snapshot` (`"NoSnapshot": true` in the API).
 
 - **Which runtimes.** For `python314*`, the module of the handler is loaded before the snapshot; the
-  images must include the current executor (`make images`). `go125` functions have already
+  images must include the current executor, as the default ones do. `go125` functions have already
   executed what comes before `serverledge.Start`. The other runtimes and custom images always boot: their
   instances could generate the same random numbers, even for cryptography (as those of Node.js do).
 - **Random numbers.** Those of the operating system are always different (e.g., `os.urandom`, `secrets`

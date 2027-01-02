@@ -28,11 +28,9 @@ test -r /dev/kvm -a -w /dev/kvm && command -v mksquashfs docker systemd-run && $
 
 ```sh
 make
-docker build -t grussorusso/serverledge-python314 -f images/python314/Dockerfile .
 ```
 
-The image must be rebuilt, because snapshots need the new Python executor. With an older image everything
-works, but no snapshot is taken.
+The images of the runtimes are downloaded when they are needed.
 
 ## 3. Network interfaces (root)
 
@@ -124,7 +122,7 @@ done
 
 What to look for:
 
-- The first round is slower: the image is converted for the microVMs, and the snapshot of `demo-snap` is taken.
+- The first round is slower: the image is downloaded and converted for the microVMs, and the snapshot of `demo-snap` is taken.
 - Then `ResponseTime` (in seconds) of `demo-snap` should be the lowest: on the machine used to test this guide, 0.03,
   against 0.17 of `demo-docker` and 0.22 of `demo-boot`. All the starts are cold (`"IsWarmStart": false`).
 - `kernel=` is that of your machine for Docker, and that of the guest for the microVMs.
@@ -170,10 +168,10 @@ ls $DEMO/firecracker/snapshots
 
 ## 9. PyTorch (optional)
 
-The advantage is larger when a function loads large libraries. The image takes about 1 GB:
+The advantage is larger when a function loads large libraries. The image takes about 1 GB, and the first request
+waits for its download:
 
 ```sh
-docker build -t grussorusso/serverledge-python314torch -f images/python314torch/Dockerfile .
 echo '{"x": [5.1, 3.5, 1.4, 0.2]}' > $DEMO/x.json
 torch() { bin/serverledge-cli create -f "$1" --runtime python314torch --handler torch_inference.handler --src examples/torch_inference.py --memory 1024 "${@:2}"; }
 torch torch-docker
@@ -209,6 +207,6 @@ rm -r $DEMO
 | Problem | Solution |
 |---|---|
 | `Cannot enable Firecracker` when the node starts | The message says what is missing: often the interfaces, which do not survive a reboot (step 3). |
-| `demo-snap` is as slow as `demo-boot` | Look for `snapshot` in the output of the node. If the image has no `/load`, rebuild it (step 2) and delete `$DEMO/firecracker/images/refs`, so that the node converts it again. |
+| `demo-snap` is as slow as `demo-boot` | Look for `snapshot` in the output of the node. If the image is too old, check that the configuration does not choose another one (`factory.images.tag`, `runtimes`). |
 | Requests are dropped | Not enough memory or interfaces for the instances: wait for the idle ones to expire, or create more interfaces. |
 | A function has no outbound network | Another firewall may block the interfaces: check its rules for `sledge*`. |

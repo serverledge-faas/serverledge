@@ -18,7 +18,7 @@ used by the called process:
 
 You can write a `Dockerfile` as follows to build your own runtime image, e.g.:
 
-	FROM grussorusso/serverledge-base as BASE
+	FROM grussorusso/serverledge-base:2027-01 as BASE
 
 	# Extend any image you want, e.g.;
 	FROM tensorflow/tensorflow:latest

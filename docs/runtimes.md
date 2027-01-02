@@ -21,7 +21,7 @@ For machine learning functions:
 
 ## Choosing the images
 
-Nodes use the `latest` version of the images. To use another one, set its tag in the
+Each version of Serverledge uses the images with the tag that it was tested with. To use others, set their tag in the
 [configuration](./configuration.md) of the node. The image of a single runtime can be replaced, too:
 `factory.images.tag` is ignored for it, so an image without its own tag is the `latest` one.
 
@@ -41,40 +41,28 @@ An image that replaces another one must have the same [executor](./executor.md) 
 This section is for the maintainers of Serverledge. The images are built from the directories in `images/`,
 and nodes get them from Docker Hub (`DOCKERHUB_USER` in the `Makefile`).
 
-**To try a change locally**, build the images with `make images`, or only some of them (e.g., `make images IMAGES=python314`).
-Nodes use the images in the local Docker daemon, if there are any. Nodes with Firecracker keep a converted copy:
-delete `<firecracker.dir>/images/refs` after building an image again.
+**To try a change locally**, build the images with `make local-images`, or only some of them (e.g., `make local-images IMAGES=python314`),
+and start a node with `factory.images.tag: latest`. Nodes with Firecracker keep a converted copy of each image:
+delete `<firecracker.dir>/images/refs` after building one again.
 
-**To publish**, choose a tag for the new version, and log in with `docker login`:
+**To publish**, log in with `docker login` and:
 
-1. Build the images for amd64 and arm64, and push them with that tag only. Nodes do not use them yet, unless their
-   configuration says so:
+1. Choose a new tag, build the images for amd64 and arm64, and push them. Nodes do not use them yet:
 
-		make release-images TAG=2027-01
+		make release-images TAG=2027-06
 
-   One of the architectures is emulated, which needs QEMU (`docker buildx ls` shows the available platforms).
+   Publish all the images, even if only some have changed, because nodes use the same tag for all of them. Do not use a
+   tag again: nodes that have an image do not look for a new one with the same name. One of the architectures is
+   emulated, which needs QEMU (`docker buildx ls` shows the available platforms).
 
-2. Test them on both architectures: start a node with `factory.images.tag: "2027-01"`. To check that the libraries can be
-   loaded on the other architecture:
+2. Test them: start a node with `factory.images.tag: "2027-06"`. To check that the libraries can be loaded on the other
+   architecture (then, pull the image again for yours, because this replaces it):
 
-		docker run --rm --platform linux/arm64 grussorusso/serverledge-python314torch:2027-01 \
+		docker run --rm --platform linux/arm64 grussorusso/serverledge-python314torch:2027-06 \
 		    python3 -c "import torch; print(torch.__version__)"
 
-3. Make them the `latest` ones, which nodes use:
+3. Set `DefaultImagesTag` in `internal/container/runtimes.go` to the new tag: the nodes with this version of Serverledge, or a
+   later one, will use these images. To go back, restore the old tag. Update the tag of `serverledge-base` in
+   [custom runtimes](./custom_runtime.md) and in the `Dockerfile` of the examples, too.
 
-		make promote-images TAG=2027-01
-
-Both commands work on all the images, unless you choose some of them, e.g., `IMAGES="python314 go125"`.
-
-**To go back** to a previous version, promote its tag again (with `IMAGES`, if not all the images have it).
-If `latest` was published without another tag, add one before replacing it:
-
-	docker buildx imagetools create -t grussorusso/serverledge-python314:old grussorusso/serverledge-python314:latest
-
-**To update the nodes** that already have an image, which they would otherwise keep using:
-
-- set `factory.images.refresh: true` in their [configuration](./configuration.md) and restart them: each image is pulled the
-  first time it is used; or
-- set `factory.images.tag` to the new version, and restart them; or
-- run `bin/serverledge-cli prewarm -f <function> --force_pull`, for a function that uses the image. Docker and Firecracker
-  keep separate copies: only the one for the sandbox of the function is updated.
+The tag `latest` on Docker Hub is only for the versions of Serverledge that do not choose a tag, and it is not updated anymore.

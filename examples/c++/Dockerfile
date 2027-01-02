@@ -1,4 +1,4 @@
-FROM grussorusso/serverledge-base AS BASE
+FROM grussorusso/serverledge-base:2027-01 AS BASE
 FROM alpine:3.17.0
 
 RUN apk update && \

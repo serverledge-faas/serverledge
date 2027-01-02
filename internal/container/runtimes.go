@@ -11,8 +11,8 @@ import (
 )
 
 // DefaultImagesTag is the tag of the images that this version of Serverledge
-// needs: push them (make release-images) before changing it.
-const DefaultImagesTag = "latest"
+// needs: push all of them (make release-images) before changing it.
+const DefaultImagesTag = "2027-01"
 
 // RuntimeInfo contains information about a supported function runtime env.
 type RuntimeInfo struct {
@@ -48,11 +48,11 @@ const ARM = "arm64"
 var refreshedImages = map[string]bool{}
 
 var RuntimeToInfo = map[string]RuntimeInfo{
-	"python314":        {"grussorusso/serverledge-python314", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
-	"nodejs17ng":       {"grussorusso/serverledge-nodejs17ng", []string{}, false, []string{X86, ARM}, NoSnapshots},
-	"go125":            {"grussorusso/serverledge-go125", []string{"/entrypoint.sh"}, true, []string{X86, ARM}, SnapshotWhenReady},
-	"python314sklearn": {"grussorusso/serverledge-python314sklearn", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
-	"python314torch":   {"grussorusso/serverledge-python314torch", []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
+	"python314":        {"grussorusso/serverledge-python314:" + DefaultImagesTag, []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
+	"nodejs17ng":       {"grussorusso/serverledge-nodejs17ng:" + DefaultImagesTag, []string{}, false, []string{X86, ARM}, NoSnapshots},
+	"go125":            {"grussorusso/serverledge-go125:" + DefaultImagesTag, []string{"/entrypoint.sh"}, true, []string{X86, ARM}, SnapshotWhenReady},
+	"python314sklearn": {"grussorusso/serverledge-python314sklearn:" + DefaultImagesTag, []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
+	"python314torch":   {"grussorusso/serverledge-python314torch:" + DefaultImagesTag, []string{"python", "/entrypoint.py"}, true, []string{X86, ARM}, SnapshotAfterLoad},
 }
 
 // CustomRuntimeToInfo Map to keep track of architectures compatible with each custom runtime image associated with a function registered
@@ -90,14 +90,9 @@ func configuredImages() (map[string]string, error) {
 	}
 	images := make(map[string]string)
 	for runtime, info := range RuntimeToInfo {
-		images[runtime] = info.Image
-		// Without a tag, it is already the latest one. Firecracker nodes keep
-		// the converted images by name: do not change it if not needed.
-		if tag != "latest" {
-			images[runtime] += ":" + tag
-			if _, err := name.NewTag(images[runtime]); err != nil {
-				return nil, fmt.Errorf("invalid %s: %w", config.FACTORY_IMAGES_TAG, err)
-			}
+		images[runtime] = strings.TrimSuffix(info.Image, DefaultImagesTag) + tag
+		if _, err := name.NewTag(images[runtime]); err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", config.FACTORY_IMAGES_TAG, err)
 		}
 	}
 

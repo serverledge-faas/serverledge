@@ -21,13 +21,13 @@ func imagesWith(t *testing.T, yaml string) (map[string]string, error) {
 func TestConfiguredImages(t *testing.T) {
 	const python, sklearn = "grussorusso/serverledge-python314", "grussorusso/serverledge-python314sklearn"
 	for yaml, want := range map[string][2]string{
-		"":                                       {python, sklearn},
-		"factory.images.tag: latest":             {python, sklearn},
+		"":                                       {python + ":" + DefaultImagesTag, sklearn + ":" + DefaultImagesTag},
+		"factory.images.tag: latest":             {python + ":latest", sklearn + ":latest"},
 		"factory.images.tag: 2027-01":            {python + ":2027-01", sklearn + ":2027-01"},
 		"factory:\n  images:\n    tag: \"1.10\"": {python + ":1.10", sklearn + ":1.10"},
-		"runtimes.python314.image: localhost:5000/py:3": {"localhost:5000/py:3", sklearn},
-		"runtimes:\n  python314:\n    image: my/py":     {"my/py", sklearn},
-		"runtimes:": {python, sklearn},
+		"runtimes.python314.image: localhost:5000/py:3": {"localhost:5000/py:3", sklearn + ":" + DefaultImagesTag},
+		"runtimes:\n  python314:\n    image: my/py":     {"my/py", sklearn + ":" + DefaultImagesTag},
+		"runtimes:": {python + ":" + DefaultImagesTag, sklearn + ":" + DefaultImagesTag},
 		"factory.images.tag: v2\nruntimes:\n  python314:\n    image: my/py": {"my/py", sklearn + ":v2"},
 	} {
 		images, err := imagesWith(t, yaml)
@@ -68,6 +68,6 @@ func TestConfigureRuntimes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, ConfigureRuntimes())
 	want := saved["python314"]
-	want.Image += ":v2"
+	want.Image = "grussorusso/serverledge-python314:v2"
 	assert.Equal(t, want, RuntimeToInfo["python314"], "only the image changes")
 }

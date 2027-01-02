@@ -26,7 +26,7 @@ server:
 | `api.port`               | Port number for the API server.                                                                                                                                | 1323                    | 
 | `cloud.server.url`       | URL prefix for the remote Cloud node API.                                                                                                                      | `http://127.0.0.1:1326` | 
 | `factory.images.refresh` | Forces function runtime container images to be pulled from the Internet the first time they are used (to update them), even if they are available on the host (default: `false`). | `true`                  | 
-| `factory.images.tag`     | Tag of the images of the [runtimes](./runtimes.md#choosing-the-images) (default: `latest`).                                                                     | `"2027-01"`             | 
+| `factory.images.tag`     | Tag of the images of the [runtimes](./runtimes.md#choosing-the-images) (default: those that this version of Serverledge needs). | `"2027-01"`             | 
 | `runtimes.<name>.image`  | Image of a runtime, instead of the default one.                                                                                                                | `my/python314:test`     | 
 | `container.pool.memory`  | Maximum amount of memory (in MB) that the container pool can use (must be not greater than the total memory available in the host).                            | 4096                    | 
 | `janitor.interval`       | Activation interval (in seconds) for the janitor thread that checks for expired containers.                                                                    | 60                      | 

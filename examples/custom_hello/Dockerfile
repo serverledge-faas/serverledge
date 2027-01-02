@@ -1,4 +1,4 @@
-FROM grussorusso/serverledge-base as BASE
+FROM grussorusso/serverledge-base:2027-01 as BASE
 
 # Extend any image you want, e.g.;
 FROM python:3.8.1
