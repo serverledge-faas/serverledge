@@ -11,6 +11,13 @@ const API_IP = "api.ip"
 // even if they are locally available (true/false).
 const FACTORY_REFRESH_IMAGES = "factory.images.refresh"
 
+// Tag of the images of the runtimes (default: container.DefaultImagesTag)
+const FACTORY_IMAGES_TAG = "factory.images.tag"
+
+// Settings of each runtime: runtimes.<name>.image replaces its image, and
+// ignores factory.images.tag
+const RUNTIMES = "runtimes"
+
 // Allows the node to run functions in Firecracker microVMs (default: false)
 const FIRECRACKER_ENABLED = "firecracker.enabled"
 

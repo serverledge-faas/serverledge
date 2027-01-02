@@ -19,6 +19,23 @@ For machine learning functions:
 - The versions of the libraries are fixed in the `Dockerfile` of each runtime (in `images/`).
   Use the same version of scikit-learn to save a model.
 
+## Choosing the images
+
+Nodes use the `latest` version of the images. To use another one, set its tag in the
+[configuration](./configuration.md) of the node. The image of a single runtime can be replaced, too:
+`factory.images.tag` is ignored for it, so an image without its own tag is the `latest` one.
+
+	factory.images.tag: "2027-01"
+	runtimes:
+	  python314:
+	    image: registry.example.com/my-python314:test
+
+Write the tag between quotes: otherwise, YAML reads `1.10` as the number 1.1. The node has to be restarted, and
+it does not start if these settings are not valid. An image with a new tag is pulled the first time it is used.
+
+An image that replaces another one must have the same [executor](./executor.md) protocol, and, for `python314*`, support
+[snapshots](./firecracker.md#snapshots) in the same way: start from those in `images/`.
+
 ## Building and publishing the images
 
 This section is for the maintainers of Serverledge. The images are built from the directories in `images/`,
@@ -30,13 +47,15 @@ delete `<firecracker.dir>/images/refs` after building an image again.
 
 **To publish**, choose a tag for the new version, and log in with `docker login`:
 
-1. Build the images for amd64 and arm64, and push them with that tag only. Nodes do not use them yet:
+1. Build the images for amd64 and arm64, and push them with that tag only. Nodes do not use them yet, unless their
+   configuration says so:
 
 		make release-images TAG=2027-01
 
    One of the architectures is emulated, which needs QEMU (`docker buildx ls` shows the available platforms).
 
-2. Test them on both architectures. At least, check that the libraries can be loaded:
+2. Test them on both architectures: start a node with `factory.images.tag: "2027-01"`. To check that the libraries can be
+   loaded on the other architecture:
 
 		docker run --rm --platform linux/arm64 grussorusso/serverledge-python314torch:2027-01 \
 		    python3 -c "import torch; print(torch.__version__)"
@@ -56,5 +75,6 @@ If `latest` was published without another tag, add one before replacing it:
 
 - set `factory.images.refresh: true` in their [configuration](./configuration.md) and restart them: each image is pulled the
   first time it is used; or
+- set `factory.images.tag` to the new version, and restart them; or
 - run `bin/serverledge-cli prewarm -f <function> --force_pull`, for a function that uses the image. Docker and Firecracker
   keep separate copies: only the one for the sandbox of the function is updated.

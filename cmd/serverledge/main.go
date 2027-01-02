@@ -28,6 +28,9 @@ func main() {
 		configFileName = os.Args[1]
 	}
 	config.ReadConfiguration(configFileName)
+	if err := container.ConfigureRuntimes(); err != nil {
+		log.Fatalf("Invalid configuration: %v", err)
+	}
 
 	//setting up cache parameters
 	api.CacheSetup()
