@@ -69,10 +69,10 @@ func TestMain(m *testing.M) {
 	InitDockerContainerFactory()
 
 	// 2. Run all tests
-	code := m.Run()
+	m.Run()
 
 	// 3. Teardown: The deferred calls to Close() and RemoveAll() will handle this.
-	os.Exit(code)
+	// os.Exit would skip them, and is not needed to report failures.
 }
 
 // TestGetImageArchitectures requires a running Docker daemon.

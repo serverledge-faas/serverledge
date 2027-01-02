@@ -154,14 +154,14 @@ func TestMain(m *testing.M) {
 	waitForServerReady()
 
 	// run all test independently
-	code := m.Run()
+	m.Run()
 
 	// tear down containers in order
 	err = teardownServerledge(echoServer)
 	if err != nil {
 		fmt.Printf("failed to remove serverledgde: %v\n", err)
 	}
-	os.Exit(code)
+	// os.Exit would skip the deferred calls, and is not needed to report failures
 }
 
 func waitForServerReady() {
