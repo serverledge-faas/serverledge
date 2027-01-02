@@ -1,6 +1,6 @@
 module github.com/serverledge-faas/serverledge
 
-go 1.24.0
+go 1.26.0
 
 replace github.com/distribution/reference => github.com/distribution/reference v0.5.0
 
