@@ -1,6 +1,6 @@
 # Example for the python314sklearn runtime.
 #   --runtime python314sklearn --handler sklearn_inference.handler
-# Invoke it with, e.g.: -p "x:[5.1, 3.5, 1.4, 0.2]"
+# Invoke it with --params_file and a file that contains, e.g.: {"x": [5.1, 3.5, 1.4, 0.2]}
 from sklearn.datasets import load_iris
 from sklearn.linear_model import LogisticRegression
 

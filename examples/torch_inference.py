@@ -1,6 +1,6 @@
 # Example for the python314torch runtime.
 #   --runtime python314torch --handler torch_inference.handler
-# Invoke it with, e.g.: -p "x:[5.1, 3.5, 1.4, 0.2]"
+# Invoke it with --params_file and a file that contains, e.g.: {"x": [5.1, 3.5, 1.4, 0.2]}
 import torch
 
 # The model is prepared once, when the function is loaded. A real function would

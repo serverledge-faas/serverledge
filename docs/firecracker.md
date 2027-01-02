@@ -11,6 +11,8 @@ on the same node:
 (`"Sandbox": "firecracker"` in the [API](./api.md)). Runtimes, custom images and
 invocations are the same as with Docker.
 
+To try it step by step, follow the [quick start](./firecracker-quickstart.md).
+
 > **Not hardened for untrusted code:** Firecracker runs without its `jailer`, as
 > the same user as Serverledge, and microVMs can reach the services of the host,
 > as containers can. See the [recommendations of the project](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md).
