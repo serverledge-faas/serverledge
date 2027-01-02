@@ -11,7 +11,10 @@
 #
 # Environment variables: PREFIX (name of the interfaces, default: sledge; see
 # firecracker.tap.prefix), SUBNET (first two bytes of the addresses, default:
-# 10.231).
+# 10.231). Set them after sudo, which ignores those set before it, and use the
+# same PREFIX for "down":
+#
+#   sudo PREFIX=name scripts/firecracker-net.sh up
 set -euo pipefail
 
 PREFIX=${PREFIX:-sledge}
