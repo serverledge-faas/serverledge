@@ -106,7 +106,9 @@ func fromDocker(ref name.Reference, tmpDir string) (v1.Image, error) {
 		return nil, err
 	}
 	defer cli.Close()
-	content, err := cli.ImageSave(context.Background(), []string{ref.String()})
+	// Name() always has a tag: without it, Docker would also save the untagged
+	// images of the same repository, such as those replaced by a local build.
+	content, err := cli.ImageSave(context.Background(), []string{ref.Name()})
 	if err != nil {
 		return nil, err
 	}
